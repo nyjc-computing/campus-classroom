@@ -218,6 +218,31 @@ class NotConnectedError(ClassroomAuthError):
         )
 
 
+class UpstreamConnectionRevokedError(ClassroomAuthError):
+    """The user's stored Google grant was revoked at Google's side.
+
+    campus.auth's silent refresh met invalid_grant ("Token has been
+    expired or revoked" — a Google-account security event: password
+    change, app-access revoke, Workspace admin action). The Campus
+    sign-in is fine; only the GOOGLE connection is dead, so the remedy
+    is a reconnect on the campus-profile integrations page — Campus
+    re-login cannot fix it. Observed live 2026-12-01 (ong.jia.hao): the
+    pre-UPSTREAM_GRANT_REVOKED contract surfaced this as a campus
+    re-login prompt and the student looped.
+    """
+
+    code = "classroom_connection_revoked"
+
+    def __init__(self):
+        super().__init__(
+            "Your Google Classroom connection was disconnected at "
+            "Google's side (often caused by a recent password change). "
+            "Reconnect Google Classroom on the Campus profile "
+            "integrations page: "
+            f"{profile_integrations_url()}/profile/integrations"
+        )
+
+
 class MissingClassroomScopesError(ClassroomAuthError):
     """The released credential lacks scopes the caller requires.
 
@@ -295,6 +320,10 @@ def _broker_error(err: CampusClientError) -> ClassroomAuthError:
 
         404 no connected credential   -> NotConnectedError (profile pointer)
         401 bad/expired campus bearer -> CampusSessionExpiredError (re-login)
+        UPSTREAM_GRANT_REVOKED        -> UpstreamConnectionRevokedError:
+            the user's GOOGLE grant was revoked at the provider
+            (password change, app-access revoke) — reconnect, never
+            re-login (2026-12-01 live case)
         400 oauth invalid_grant       -> CampusSessionExpiredError: the
             login session or the stored campus grant is gone/expired
             (#98) — re-login, not a configuration bug
@@ -307,6 +336,14 @@ def _broker_error(err: CampusClientError) -> ClassroomAuthError:
         return NotConnectedError()
     if isinstance(err, CampusAuthenticationError):
         return CampusSessionExpiredError()
+    if err.error == "UPSTREAM_GRANT_REVOKED":
+        # campus.auth's silent refresh met invalid_grant at the upstream
+        # provider: the user's GOOGLE grant was revoked there (password
+        # change, app-access revoke, Workspace action). Reconnect, not
+        # re-login — mapping this to CampusSessionExpiredError (as the
+        # bare invalid_grant below does for the campus bearer mint) sent
+        # affected students into Campus re-login loops (2026-12-01).
+        return UpstreamConnectionRevokedError()
     if err.oauth_error == "invalid_grant":
         # The login-session token route refused to mint the campus
         # bearer the broker release runs under: the login session or

@@ -72,7 +72,9 @@ def register_routes(app: flask.Flask, login_manager):
             return flask.jsonify(payload), status
 
         reconnectable = isinstance(
-            err, (cauth.NotConnectedError, cauth.MissingClassroomScopesError)
+            err,
+            (cauth.NotConnectedError, cauth.MissingClassroomScopesError,
+             cauth.UpstreamConnectionRevokedError),
         )
         if flask.request.path.startswith("/addon/") and reconnectable:
             # Inside the Classroom iframe: the connect prompt (403, no
