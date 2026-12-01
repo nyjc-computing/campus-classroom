@@ -377,13 +377,13 @@ dotenv = ["python-dotenv"]
 
 [[package]]
 name = "flask-campus"
-version = "0.2.10"
+version = "0.2.11"
 description = "Flask consumer layer for Campus apps: flask_campus glue + audit middleware - PEP 420 namespace portion under campus/flask_campus (the audit client ships with campus-api-python)"
 optional = false
 python-versions = ">=3.11.0,<3.15"
 groups = ["main"]
 files = [
-    {file = "flask_campus-0.2.10-py3-none-any.whl", hash = "sha256:0309f604931c227d11afad5061898e9d123d9f8160eaa63213a5962c3d6c42b4"},
+    {file = "flask_campus-0.2.11-py3-none-any.whl", hash = "sha256:e7a2d9e2d3b0620f0fb738c4ecbbf07dd64274674c9203afb1c80bc9e22ddf58"},
 ]
 
 [package.dependencies]
@@ -396,7 +396,7 @@ werkzeug = ">=3.0.0,<4.0.0"
 
 [package.source]
 type = "url"
-url = "https://github.com/nyjc-computing/flask-campus/releases/download/v0.2.10/flask_campus-0.2.10-py3-none-any.whl"
+url = "https://github.com/nyjc-computing/flask-campus/releases/download/v0.2.11/flask_campus-0.2.11-py3-none-any.whl"
 
 [[package]]
 name = "gunicorn"
@@ -752,4 +752,4 @@ watchdog = ["watchdog (>=2.3)"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "412002b2db6aa69e38300faafe65b638a71f7c58312f984ccd6b58c9e0cfa410"
+content-hash = "915dfb33ffa7f57a8cc14a9d39fde0ab0055a2b08fafe30558ecc3accf0ea594"
