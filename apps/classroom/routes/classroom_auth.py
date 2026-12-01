@@ -54,11 +54,16 @@ def register_routes(app: flask.Flask, login_manager):
             flask.flash(err.message, "warning")
             # full_path keeps pins like /a/<id>?course=<cid> across the
             # OAuth round trip (full_path appends a bare '?' when the
-            # query is empty — strip it).
+            # query is empty — strip it). script_root keeps the gateway
+            # namespace: full_path is namespace-stripped behind the
+            # gateway (PrefixFix -> SCRIPT_NAME), and a stripped next=
+            # sent post-login visitors to campus.nyjc.app/<stripped>
+            # -> 404 (live 2026-12-01).
             return flask.redirect(
                 flask.url_for(
                     "auth.login",
-                    next=flask.request.full_path.rstrip("?"),
+                    next=flask.request.script_root
+                    + flask.request.full_path.rstrip("?"),
                 )
             )
         if wants_json:
