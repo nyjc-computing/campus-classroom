@@ -167,8 +167,11 @@ def register_error_handlers(app: flask.Flask) -> None:
                 ), 401
             flask.flash(expired.message, "warning")
             return flask.redirect(
+                # script_root keeps the gateway namespace in next=
+                # (full_path is namespace-stripped behind the gateway).
                 flask.url_for("auth.login",
-                              next=flask.request.full_path.rstrip("?"))
+                              next=flask.request.script_root
+                              + flask.request.full_path.rstrip("?"))
             )
 
         if isinstance(err, AccessDeniedError):
