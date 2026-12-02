@@ -21,7 +21,7 @@ from .. import classroom_auth as cauth
 def register_routes(app: flask.Flask, login_manager):
     """Register Classroom auth bridge routes with the Flask app."""
 
-    bp = flask.Blueprint("classroom_auth", __name__, url_prefix="/classroom")
+    bp = flask.Blueprint("classroom_auth", __name__, url_prefix="/connect")
 
     def _profile_integrations_url() -> str:
         return f"{cauth.profile_integrations_url()}/profile/integrations"
@@ -54,11 +54,16 @@ def register_routes(app: flask.Flask, login_manager):
             flask.flash(err.message, "warning")
             # full_path keeps pins like /a/<id>?course=<cid> across the
             # OAuth round trip (full_path appends a bare '?' when the
-            # query is empty — strip it).
+            # query is empty — strip it). script_root keeps the gateway
+            # namespace: full_path is namespace-stripped behind the
+            # gateway (PrefixFix -> SCRIPT_NAME), and a stripped next=
+            # sent post-login visitors to campus.nyjc.app/<stripped>
+            # -> 404 (live 2026-12-01).
             return flask.redirect(
                 flask.url_for(
                     "auth.login",
-                    next=flask.request.full_path.rstrip("?"),
+                    next=flask.request.script_root
+                    + flask.request.full_path.rstrip("?"),
                 )
             )
         if wants_json:
@@ -72,7 +77,9 @@ def register_routes(app: flask.Flask, login_manager):
             return flask.jsonify(payload), status
 
         reconnectable = isinstance(
-            err, (cauth.NotConnectedError, cauth.MissingClassroomScopesError)
+            err,
+            (cauth.NotConnectedError, cauth.MissingClassroomScopesError,
+             cauth.UpstreamConnectionRevokedError),
         )
         if flask.request.path.startswith("/addon/") and reconnectable:
             # Inside the Classroom iframe: the connect prompt (403, no
@@ -92,7 +99,7 @@ def register_routes(app: flask.Flask, login_manager):
         flask.flash(err.message, "danger")
         return flask.redirect(flask.url_for("classroom_auth.connection"))
 
-    @bp.get("/")
+    @bp.get("")
     @login_manager.login_required
     def connection(**_):
         """Connection status page + courses.list() acceptance demo.

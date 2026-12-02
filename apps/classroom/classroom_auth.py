@@ -218,6 +218,31 @@ class NotConnectedError(ClassroomAuthError):
         )
 
 
+class UpstreamConnectionRevokedError(ClassroomAuthError):
+    """The user's stored Google grant was revoked at Google's side.
+
+    campus.auth's silent refresh met invalid_grant ("Token has been
+    expired or revoked" — a Google-account security event: password
+    change, app-access revoke, Workspace admin action). The Campus
+    sign-in is fine; only the GOOGLE connection is dead, so the remedy
+    is a reconnect on the campus-profile integrations page — Campus
+    re-login cannot fix it. Observed live 2026-12-01 (ong.jia.hao): the
+    pre-UPSTREAM_GRANT_REVOKED contract surfaced this as a campus
+    re-login prompt and the student looped.
+    """
+
+    code = "classroom_connection_revoked"
+
+    def __init__(self):
+        super().__init__(
+            "Your Google Classroom connection was disconnected at "
+            "Google's side (often caused by a recent password change). "
+            "Reconnect Google Classroom on the Campus profile "
+            "integrations page: "
+            f"{profile_integrations_url()}/profile/integrations"
+        )
+
+
 class MissingClassroomScopesError(ClassroomAuthError):
     """The released credential lacks scopes the caller requires.
 
@@ -295,6 +320,10 @@ def _broker_error(err: CampusClientError) -> ClassroomAuthError:
 
         404 no connected credential   -> NotConnectedError (profile pointer)
         401 bad/expired campus bearer -> CampusSessionExpiredError (re-login)
+        UPSTREAM_GRANT_REVOKED        -> UpstreamConnectionRevokedError:
+            the user's GOOGLE grant was revoked at the provider
+            (password change, app-access revoke) — reconnect, never
+            re-login (2026-12-01 live case)
         400 oauth invalid_grant       -> CampusSessionExpiredError: the
             login session or the stored campus grant is gone/expired
             (#98) — re-login, not a configuration bug
@@ -307,6 +336,14 @@ def _broker_error(err: CampusClientError) -> ClassroomAuthError:
         return NotConnectedError()
     if isinstance(err, CampusAuthenticationError):
         return CampusSessionExpiredError()
+    if err.error == "UPSTREAM_GRANT_REVOKED":
+        # campus.auth's silent refresh met invalid_grant at the upstream
+        # provider: the user's GOOGLE grant was revoked there (password
+        # change, app-access revoke, Workspace action). Reconnect, not
+        # re-login — mapping this to CampusSessionExpiredError (as the
+        # bare invalid_grant below does for the campus bearer mint) sent
+        # affected students into Campus re-login loops (2026-12-01).
+        return UpstreamConnectionRevokedError()
     if err.oauth_error == "invalid_grant":
         # The login-session token route refused to mint the campus
         # bearer the broker release runs under: the login session or
@@ -346,18 +383,22 @@ def _broker_release(min_scopes: list[str]) -> dict:
       bearer mid-request (fixed in campus-api-python#159; this repo
       pins SDK >= 0.7.1, so nesting is safe again).
     - Structural (why the throwaway STAYS even with #159 fixed): the
-      token mint at with_user_session() ENTRY runs before the SDK
-      touches authorization, so on a shared instance already carrying
-      an outer session's bearer the mint request would present that
-      user bearer — and the login-session token route denies user
-      principals outright (campus#963/A10; verified live 2026-11-10:
-      bearer-only mint -> 403 FORBIDDEN). A fresh instance holds no
-      bearer, so its mint authenticates as the client (Basic), which
-      is what A10 requires.
+      token mint at with_user_session() ENTRY must authenticate as the
+      client (Basic), never with a session bearer — the login-session
+      token route denies user principals outright (campus#963/A10;
+      verified live 2026-11-10: bearer-only mint -> 403 FORBIDDEN).
 
-    Do NOT swap this for flask.current_app.campus unless the SDK gains
-    per-request principal scoping (a nested release inside any route
-    holding a user session would otherwise 403 its mint away).
+      Since campus-api-python 0.11.1 (#189) the bearer is CONTEXT-local,
+      not instance-local, so a fresh instance alone no longer helped:
+      created inside a route's campus_session.user_session() block —
+      where the save, submit and export routes run their enrollment
+      gate — a session inherited the outer user's bearer and its mint
+      403'd (#168; prod 2026-11-27). 0.11.3 (campus-api-python#193,
+      PR #194) suspends the override at the entry mint, and the #172
+      app-side shim (_context_bearer_suspended) was dropped once that
+      was pinned. tests/test_broker_release_isolation.py keeps the
+      contract enforced: if a future SDK regression reintroduces a
+      bearer-carried entry mint, it fails loudly here.
     """
     campus = campus_python.Campus(timeout=60)
 

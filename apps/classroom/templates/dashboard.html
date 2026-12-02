@@ -25,6 +25,7 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/api-errors.js') }}"></script>
+<script src="{{ url_for('static', filename='js/link-state.js') }}"></script>
 <script>
 // Page context: the signed-in user's id decides which rows are theirs —
 // own assignments get submission counts and the submissions drill-down;
@@ -42,23 +43,25 @@ async function loadAssignments() {
     const container = document.getElementById('assignments-container');
     try {
         // Rule 4 (#14): the API computes own + assigned-to-my-courses,
-        // newest first.
-        const assignments = await fetchJson('/api/v1/assignments');
+        // newest first. The response header names the bridge state
+        // (#180) so an empty listing can say "not connected" instead of
+        // a bare "no assignments yet".
+        const response = await fetch(`${CAMPUS_API_BASE}/assignments`);
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            if (handleSessionExpiry(response, data)) return;
+            throw new Error('Failed to load assignments');
+        }
+        const assignments = await response.json();
+        const linkState = response.headers.get('X-Classroom-Link-State') || 'ok';
 
         if (assignments.length === 0) {
-            container.innerHTML = `
-                <div class="text-center py-5">
-                    <h5 class="text-muted">No assignments yet</h5>
-                    <p class="text-muted">
-                        Assignments you create — or that a teacher assigns to
-                        your Google Classroom classes — will appear here.
-                    </p>
-                    <a href="{{ url_for('assignment_new') }}" class="btn btn-primary">Create Assignment</a>
-                </div>
-            `;
+            container.innerHTML = classroomEmptyStateHtml(linkState);
             return;
         }
-
+        if (linkState !== 'ok') {
+            container.insertAdjacentHTML('afterbegin', classroomDegradedBannerHtml(linkState));
+        }
         // Course names and the per-assignment enrichment (N+1, see
         // above) run in parallel; both degrade on failure — names fall
         // back to course ids, counts to "—".
@@ -105,7 +108,7 @@ async function fetchJson(url) {
 // course ids. Resolves once populated, so render waits for it.
 async function fetchCourseNames() {
     try {
-        const data = await fetchJson('/api/v1/classroom/courses');
+        const data = await fetchJson(`${CAMPUS_API_BASE}/classroom/courses`);
         for (const course of data.courses || []) {
             COURSE_NAMES[course.id] = course.name || course.id;
         }
@@ -119,7 +122,7 @@ async function fetchCourseNames() {
 async function submissionCounts(assignmentId) {
     try {
         const submissions = await fetchJson(
-            `/api/v1/submissions/by-assignment/${encodeURIComponent(assignmentId)}`);
+            `${CAMPUS_API_BASE}/submissions/by-assignment/${encodeURIComponent(assignmentId)}`);
         return {
             submitted: submissions.filter((s) => s.submitted_at).length,
             total: submissions.length,
@@ -138,7 +141,7 @@ async function linkWithState(link) {
     if (link.course_id && link.coursework_id) {
         try {
             const coursework = await fetchJson(
-                `/api/v1/classroom/coursework/${encodeURIComponent(link.course_id)}/${encodeURIComponent(link.coursework_id)}`);
+                `${CAMPUS_API_BASE}/classroom/coursework/${encodeURIComponent(link.course_id)}/${encodeURIComponent(link.coursework_id)}`);
             state = coursework.state || null;
         } catch (error) {
             // Degraded below.
@@ -185,7 +188,7 @@ function renderAssignments(container, rows) {
 function rowHtml({ assignment: a, counts, links }) {
     // The row's destination is the submissions drill-down (#105) — the
     // staff review surface; editing stays one click away.
-    const drilldown = `/assignments/${encodeURIComponent(a.id)}/submissions`;
+    const drilldown = `${CAMPUS_SCRIPT_ROOT}/assignments/${encodeURIComponent(a.id)}/submissions`;
     return `
         <tr>
             <td>
@@ -198,7 +201,7 @@ function rowHtml({ assignment: a, counts, links }) {
             <td class="text-nowrap">${counts ? `${counts.submitted} / ${counts.total}` : '<span class="text-muted">—</span>'}</td>
             <td class="text-nowrap text-end">
                 <a href="${drilldown}" class="btn btn-sm btn-outline-primary">Submissions</a>
-                <a href="/assignments/${encodeURIComponent(a.id)}" class="btn btn-sm btn-outline-secondary">Edit</a>
+                <a href="${CAMPUS_SCRIPT_ROOT}/assignments/${encodeURIComponent(a.id)}" class="btn btn-sm btn-outline-secondary">Edit</a>
             </td>
         </tr>`;
 }
@@ -216,7 +219,7 @@ function linkChip(link) {
 
 function assignedRowHtml({ assignment: a }) {
     return `
-        <a href="/a/${encodeURIComponent(a.id)}" class="list-group-item list-group-item-action">
+        <a href="${CAMPUS_SCRIPT_ROOT}/a/${encodeURIComponent(a.id)}" class="list-group-item list-group-item-action">
             <div class="d-flex justify-content-between align-items-center">
                 <span class="fw-semibold">${escapeHtml(a.title)}</span>
                 <span class="badge bg-success">Assigned to you</span>

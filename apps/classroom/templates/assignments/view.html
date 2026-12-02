@@ -57,6 +57,7 @@
 <script>
 const assignmentId = {{ assignment_id | tojson }};
 const PROFILE_INTEGRATIONS_URL = {{ profile_integrations_url | tojson }};
+// CAMPUS_LOGIN_URL comes from the base.html URL globals (#170).
 // Per-question embed URLs for document questions (#78), minted
 // server-side like the student answer sheet; empty when the embed
 // origin is not configured (previews degrade to a notice).
@@ -80,7 +81,7 @@ function isLocked() {
 
 async function loadAssignment() {
     try {
-        const response = await fetch(`/api/v1/assignments/${assignmentId}`);
+        const response = await fetch(`${CAMPUS_API_BASE}/assignments/${assignmentId}`);
         if (!response.ok) {
             // A dead Campus grant (#98) answers 401 here: re-auth is the
             // only remedy, so redirect before any generic error UI.
@@ -228,7 +229,7 @@ async function saveEdit(e) {
     if (!questions) return;
 
     try {
-        const response = await fetch(`/api/v1/assignments/${assignmentId}`, {
+        const response = await fetch(`${CAMPUS_API_BASE}/assignments/${assignmentId}`, {
             method: 'PATCH',
             headers: {
                 'Content-Type': 'application/json',
@@ -326,7 +327,7 @@ function showPickerError(err) {
         // The Campus grant behind the app session died (#98); the only
         // remedy is re-entering the Campus OAuth flow, which returns here.
         html = `${escapeHtml(e.message)}
-            <a href="/login?next=${encodeURIComponent(location.pathname + location.search)}"
+            <a href="${CAMPUS_LOGIN_URL}?next=${encodeURIComponent(location.pathname + location.search)}"
                class="btn btn-sm btn-primary mt-2">Sign in to Campus</a>`;
     } else if (e.code === 'classroom_not_connected' || e.code === 'classroom_missing_scopes') {
         // Google Classroom tokens are held by campus.auth (issue #30);
@@ -368,7 +369,7 @@ async function openClassroomPicker() {
 
 async function loadCourses() {
     try {
-        const response = await fetch('/api/v1/classroom/courses');
+        const response = await fetch(`${CAMPUS_API_BASE}/classroom/courses`);
         if (!response.ok) {
             showPickerError(await response.json().catch(() => ({})));
             return;
@@ -417,7 +418,7 @@ async function sendToClassroom() {
     btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Sending…';
 
     try {
-        const response = await fetch(`/api/v1/assignments/${assignmentId}/classroom/send`, {
+        const response = await fetch(`${CAMPUS_API_BASE}/assignments/${assignmentId}/classroom/send`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
