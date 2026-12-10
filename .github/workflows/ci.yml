@@ -83,3 +83,5 @@ jobs:
         run: poetry run python tests/test_markdown_filter.py
       # test_listing_link_state.py joins here too — its step lands with the
       # file itself on the #184 envelope PR (#186 tracks the CI gap).
+      - name: Submissions feedback gate (reviewer-authored only, #63 #186)
+        run: poetry run python scripts/verify_issue_63.py
