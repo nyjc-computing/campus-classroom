@@ -147,8 +147,11 @@ list_src = (apps_tree / "templates" / "assignments" / "list.html").read_text(
     encoding="utf-8")
 teacher_src = (apps_tree / "templates" / "addon" / "teacher.html").read_text(
     encoding="utf-8")
+submissions_src = (apps_tree / "templates" / "submissions"
+                   / "list.html").read_text(encoding="utf-8")
 for name, src in (("dashboard", dashboard_src), ("list", list_src),
-                  ("teacher picker", teacher_src)):
+                  ("teacher picker", teacher_src),
+                  ("submissions list", submissions_src)):
     check(f"{name} reads the items from payload.assignments",
           "payload.assignments" in src or ").assignments" in src, True)
 check("dashboard reads the state from the body",

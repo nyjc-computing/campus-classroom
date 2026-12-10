@@ -47,7 +47,11 @@ const isReviewable = (a) => a.created_by === MY_ID
 async function loadSubmissions() {
     const container = document.getElementById('submissions-container');
     try {
-        const assignments = await fetchJson(`${CAMPUS_API_BASE}/assignments`);
+        // Body envelope (#184): the items ride in .assignments — a bare
+        // array no longer comes back, and .filter on the envelope object
+        // would kill the inbox on every load.
+        const assignments = (
+            await fetchJson(`${CAMPUS_API_BASE}/assignments`)).assignments;
         const mine = assignments.filter(isReviewable);
 
         // One assignment failing (e.g. a deleted row) degrades to fewer
