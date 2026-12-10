@@ -79,5 +79,9 @@ jobs:
         run: poetry run python tests/test_gateway_entry.py
       - name: No root-absolute URLs in rendered pages (gateway cutover, #170)
         run: poetry run python tests/test_no_root_absolute_urls.py
+      - name: Markdown filter (prompt/passage/description rendering, #186)
+        run: poetry run python tests/test_markdown_filter.py
+      - name: Submissions feedback gate (reviewer-authored only, #63 #186)
+        run: poetry run python scripts/verify_issue_63.py
       - name: Listing link_state envelope + /connect rename (#180 #184 #186)
         run: poetry run python tests/test_listing_link_state.py
