@@ -313,6 +313,72 @@ def is_document(question) -> bool:
     return question_type_id(question) == DOCUMENT_TYPE_ID
 
 
+# --- multi-file app lane (#190) ----------------------------------------------
+# Auxiliary author files (stylesheets, scripts) live in the campus files
+# service under slugs namespaced by the app: apps/<app_slug>/<rel_path>.
+# The apphost serves them under the embed path so an app's relative
+# references ("styles.css") resolve naturally — see routes/documents.py.
+# Option 2 of the #190 design: classroom-side storage, no campus-side
+# registry change.
+
+AUX_CONTENT_TYPES = {
+    ".css": "text/css",
+    ".js": "text/javascript",
+}
+MAX_AUX_FILE_BYTES = 512 * 1024
+MAX_AUX_FILES_PER_APP = 20
+_AUX_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def validate_aux_rel_path(rel_path: str) -> str:
+    """Normalize and validate a relative aux-file path (#190).
+
+    Returns the clean path (leading / stripped). ValueError on: empty,
+    oversized, absolute or traversal shapes ("..", "."), disallowed
+    characters, or an extension outside the allowlist. Flat or one
+    folder deep both work ("styles.css", "js/app.js").
+    """
+    rel_path = (rel_path or "").strip().lstrip("/")
+    if not rel_path:
+        raise ValueError("Empty file path.")
+    if len(rel_path) > 256:
+        raise ValueError("File path too long (limit 256 characters).")
+    segments = rel_path.split("/")
+    for segment in segments:
+        if segment in {".", ".."} or not _AUX_SEGMENT.match(segment):
+            raise ValueError(
+                "File paths may only use letters, numbers, dots, dashes "
+                "and underscores separated by / — no '..' segments.")
+    extension = "." + segments[-1].rsplit(".", 1)[-1].lower()
+    if extension not in AUX_CONTENT_TYPES:
+        raise ValueError(
+            "Only " + " and ".join(sorted(AUX_CONTENT_TYPES)) +
+            " files are supported.")
+    return rel_path
+
+
+def aux_content_type(rel_path: str) -> str:
+    """The served Content-Type for a validated aux path."""
+    extension = "." + rel_path.rsplit(".", 1)[-1].lower()
+    return AUX_CONTENT_TYPES.get(extension, "application/octet-stream")
+
+
+def aux_file_slug(app_slug: str, rel_path: str) -> str:
+    """The campus-files slug an app's aux file lives under."""
+    if not app_slug or "/" in app_slug or ".." in app_slug:
+        raise ValueError("Invalid app slug.")
+    return f"apps/{app_slug}/{rel_path}"
+
+
+def app_has_aux_files(client, app_slug: str) -> bool:
+    """True when the app has published aux files (drives the <base>-
+    free relative-resolution serving decision in the embed route)."""
+    try:
+        return bool(client.api.files.list(prefix=f"apps/{app_slug}/"))
+    except Exception:
+        return False
+
+
 def embed_url_for(assignment_id: str, question_id: str) -> str | None:
     """Tokened /apps/embed URL on the docs deployment, or None when this
     deployment has no embed origin configured."""
