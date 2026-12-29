@@ -385,6 +385,153 @@ def register_routes(app: flask.Flask, login_manager):
             **({"warning": warning} if warning else {}),
         }), 200
 
+    @app.get("/api/v1/apps/<slug>/files")
+    @login_manager.login_required
+    def list_app_files(slug: str, **_):
+        """The app's auxiliary files manifest (#190).
+
+        Owns-only (same non-reveal as the edit surface: a non-owner gets
+        the unknown-slug 404). Only on the apphost.
+        """
+        if not documents.embed_mode():
+            flask.abort(404)
+        with campus_session.user_session() as client:
+            _require_app_owner(client, slug)
+            records = client.api.files.list(prefix=f"apps/{slug}/")
+        return flask.jsonify([
+            {
+                "path": (record.slug or "")[len(f"apps/{slug}/"):],
+                "name": record.name or None,
+                "updated_at": getattr(record, "updated_at", None),
+            }
+            for record in records
+        ])
+
+    @app.put("/api/v1/apps/<slug>/files/<path:rel_path>")
+    @login_manager.login_required
+    def put_app_file(slug: str, rel_path: str, **_):
+        """Upload or replace one auxiliary file (#190).
+
+        Body: the raw file bytes. Guards: owns-only, extension
+        allowlist (.css/.js), 512 KB per file, traversal-proof paths.
+        The campus files slug is namespaced by the app, so a slug move
+        leaves the old namespace behind (the manifest travels with the
+        new slug only if re-uploaded — noted follow-up).
+        """
+        if not documents.embed_mode():
+            flask.abort(404)
+        try:
+            rel_path = documents.validate_aux_rel_path(rel_path)
+        except ValueError as e:
+            return flask.jsonify({"error": str(e)}), 400
+        body = flask.request.get_data()
+        if not body:
+            return flask.jsonify({"error": "Empty file body."}), 400
+        if len(body) > documents.MAX_AUX_FILE_BYTES:
+            return flask.jsonify({
+                "error": "The file exceeds the 512 KB limit."
+            }), 413
+
+        with campus_session.user_session() as client:
+            _require_app_owner(client, slug)
+            try:
+                client.api.files.put_by_slug(
+                    documents.aux_file_slug(slug, rel_path),
+                    body,
+                    content_type=documents.aux_content_type(rel_path),
+                )
+            except Exception as e:
+                if "not found" in str(e).lower():
+                    # put_by_slug on an unknown app namespace: the app
+                    # must be published first.
+                    return flask.jsonify({
+                        "error": "Publish the app before uploading files."
+                    }), 404
+                raise
+        return flask.jsonify({
+            "path": rel_path,
+            "size": len(body),
+            "content_type": documents.aux_content_type(rel_path),
+        }), 201
+
+    @app.delete("/api/v1/apps/<slug>/files/<path:rel_path>")
+    @login_manager.login_required
+    def delete_app_file(slug: str, rel_path: str, **_):
+        """Remove one auxiliary file (#190). Owns-only; apphost-only."""
+        if not documents.embed_mode():
+            flask.abort(404)
+        try:
+            rel_path = documents.validate_aux_rel_path(rel_path)
+        except ValueError as e:
+            return flask.jsonify({"error": str(e)}), 400
+        with campus_session.user_session() as client:
+            _require_app_owner(client, slug)
+            try:
+                client.api.files.delete_by_slug(
+                    documents.aux_file_slug(slug, rel_path))
+            except Exception as e:
+                if "not found" in str(e).lower():
+                    return flask.jsonify({
+                        "error": "No such file."
+                    }), 404
+                raise
+        return "", 204
+
+    @app.get("/apps/embed/<assignment_id>/<question_id>/<path:rel_path>")
+    def embed_document_file(assignment_id: str, question_id: str,
+                            rel_path: str):
+        """Serve one of an app's auxiliary files to its embed (#190).
+
+        An embed's relative references ("styles.css", "js/app.js")
+        resolve against /apps/embed/<a>/<q>/ — THIS route — so apps need
+        no <base> tag (the embed CSP forbids one: base-uri 'none') and
+        no cross-path wiring. Public like the embed itself: it serves
+        only the app author's published static assets, addressed through
+        the question's app slug. Traversal-proof paths + extension
+        allowlist + apphost-only, like every serving surface.
+        """
+        if not documents.embed_mode():
+            flask.abort(404)
+        token = flask.request.args.get("t", "")
+        if token and not documents.verify_embed_token(
+                token, assignment_id, question_id):
+            flask.abort(403)
+        try:
+            rel_path = documents.validate_aux_rel_path(rel_path)
+        except ValueError:
+            flask.abort(404)
+
+        try:
+            with campus_session.app_session() as client:
+                assignment = client.api.assignments[assignment_id].get()
+        except Exception as e:
+            if "not found" in str(e).lower():
+                flask.abort(404)
+            raise
+        question = _find_question(assignment, question_id)
+        if question is None or not documents.is_document(question):
+            flask.abort(404)
+        slug = documents.question_app_slug(question)
+        if not slug:
+            flask.abort(404)
+
+        try:
+            with campus_session.app_session() as client:
+                content = client.api.files.get_content(
+                    documents.aux_file_slug(slug, rel_path))
+        except Exception as e:
+            if "not found" in str(e).lower():
+                flask.abort(404)
+            raise
+
+        response = flask.make_response(content)
+        response.headers["Content-Type"] = documents.aux_content_type(rel_path)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        # Short window: publisher updates must propagate promptly; the
+        # versioned-URL cache-busting scheme is the noted follow-up.
+        response.headers["Cache-Control"] = "max-age=300"
+        return response
+
     @app.get("/apps/embed/<assignment_id>/<question_id>")
     def embed_document(assignment_id: str, question_id: str):
         """Serve a document question's HTML from the embed origin (#78).
@@ -495,6 +642,17 @@ def _find_question(assignment, question_id: str):
         if documents.question_id(question) == question_id:
             return question
     return None
+
+
+def _require_app_owner(client, slug: str) -> None:
+    """Abort 404 unless the signed-in user owns the slug — the same
+    non-reveal as the edit surface (a non-owner sees the unknown-slug
+    answer, not an ownership answer)."""
+    import flask
+    record = client.api.hostedapps.get_meta(slug)
+    if str(getattr(record, "uploaded_by_user_id", "")) != str(
+            flask.g.user.id):
+        flask.abort(404)
 
 
 __all__ = ["register_routes"]

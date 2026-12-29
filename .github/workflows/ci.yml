@@ -87,3 +87,5 @@ jobs:
         run: poetry run python scripts/verify_issue_63.py
       - name: Apphost fetch proxy guards (#106)
         run: poetry run python tests/test_fetch_proxy.py
+      - name: Multi-file app aux-file lane (#190)
+        run: poetry run python tests/test_app_files.py
