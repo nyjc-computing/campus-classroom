@@ -23,7 +23,7 @@ import math
 import flask
 from campus import flask_campus
 
-from .. import campus_session, documents, enrollment
+from .. import campus_session, documents, enrollment, fetch_proxy
 
 
 def register_routes(app: flask.Flask, login_manager):
@@ -445,6 +445,48 @@ def register_routes(app: flask.Flask, login_manager):
         response.headers["Content-Security-Policy"] = (
             f"{frame_ancestors}; base-uri 'none'; form-action 'none'"
         )
+        return response
+
+    @app.get("/fetch")
+    def api_fetch_proxy(**_):
+        """Same-origin page fetch for hosted apps (#106).
+
+        The page-viewer (and any embed) loads URLs through THIS origin
+        instead of the public CORS proxies the school filter blocks;
+        this server does the cross-origin fetch from Railway. Gated to
+        EMBED_MODE=1 like the rest of the apphost surface (the main
+        origin answers 404). Guards, in order: per-client rate limit,
+        scheme/shape validation, resolved-IP SSRF refusal (every hop of
+        a redirect chain re-validates), 2 MB cap, 10 s timeout,
+        text/html focus. Auth posture: the shipped page-viewer client
+        calls the relative /fetch with no extra parameters, so the
+        HMAC-embed-token option would break it — ungated behind the
+        guard stack until the prod approval-gating lane lands (#106).
+        Responses carry `CSP: sandbox`, so fetched HTML executes in an
+        opaque origin even on direct navigation.
+        """
+        if not documents.embed_mode():
+            flask.abort(404)
+
+        client = flask.request.headers.get("X-Forwarded-For", "").split(
+            ",")[0].strip() or (flask.request.remote_addr or "unknown")
+        if not fetch_proxy.rate_limit(client):
+            return flask.jsonify({"error": "Too many fetches — wait a "
+                                  "minute and try again."}), 429
+
+        url = flask.request.args.get("url")
+        try:
+            target = fetch_proxy.validate_fetch_target(url)
+            html, final_url = fetch_proxy.fetch_page(target)
+        except fetch_proxy.FetchProxyError as e:
+            return flask.jsonify({"error": e.message}), e.status
+
+        response = flask.Response(html, mimetype="text/html")
+        for key, value in fetch_proxy.RESPONSE_HARDENING_HEADERS.items():
+            response.headers[key] = value
+        response.headers["Cache-Control"] = "no-store"
+        # The page-viewer surfaces this; make the provenance explicit.
+        response.headers["X-Fetched-Url"] = final_url
         return response
 
 
