@@ -280,7 +280,11 @@ def create_app():
         # publisher sign-in (#169).
         allowed = (
             path.startswith(("/apps/", "/api/v1/apps", "/static/"))
-            or path in {"/login", "/finalize_login", "/logout", "/health"}
+            or path in {"/login", "/finalize_login", "/logout", "/health",
+                        # The #106 same-origin fetch proxy: an apphost
+                        # surface (embeds fetch their OWN origin), exact
+                        # path, guard stack of its own.
+                        "/fetch"}
         )
         if not allowed:
             gateway_prefix = flask.request.script_root
