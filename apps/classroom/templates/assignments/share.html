@@ -102,6 +102,29 @@
                         document service is not configured. Skip this question.
                     </div>
                     {% endif %}
+                    {% elif renderer == 'text' %}
+                    <input type="text" class="form-control answer-input"
+                           data-qid="{{ q.id }}" maxlength="256"
+                           placeholder="Your answer (single line)…"
+                           aria-label="Your answer to {{ q.id }}">
+                    {% elif renderer == 'choice' %}
+                    <div class="answer-choices" data-qid="{{ q.id }}"
+                         role="radiogroup" aria-label="Your answer to {{ q.id }}">
+                        {% set options = mcq_orders.get(q.id, []) %}
+                        {% for opt in options %}
+                        <div class="form-check">
+                            <input class="form-check-input answer-choice"
+                                   type="radio" name="answer-{{ q.id }}"
+                                   id="answer-{{ q.id }}-{{ opt.id }}"
+                                   value="{{ opt.id }}">
+                            <label class="form-check-label"
+                                   for="answer-{{ q.id }}-{{ opt.id }}">
+                                {{ opt.text }}
+                            </label>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    <div class="stale-choice-slot mt-1 small" data-stale-for="{{ q.id }}" hidden></div>
                     {% elif renderer == '' %}
                     <div class="alert alert-warning small mb-2">
                         <i class="bi bi-exclamation-triangle me-1"></i>
@@ -166,18 +189,31 @@ const SHARE = {
     pinnedCourse: {{ pinned_course | tojson }}, // ?course= from the Link Material URL
     profileIntegrationsUrl: {{ profile_integrations_url | tojson }},
     embedOrigin: {{ embed_origin | tojson }}, // docs deployment origin, or null (#78)
+    questionTypes: {{ question_types | tojson }}, // qid → registry type (#68)
 };
 let submission = null;   // the student's submission for this assignment, or null
-let dirty = false;       // unsaved textarea edits (guards against closing the tab)
+let dirty = false;       // unsaved answer edits (guards against closing the tab)
 
 // --- state + rendering ------------------------------------------------------
 
+// Per-question saved answers, type-aware (#68): {qid: {text}} for the
+// text types (canonical response_data.text, falling back to the legacy
+// response_text mirror) and {qid: {choice}} for multiple-choice.
 function responseMap() {
-    return Object.fromEntries(
-        (submission ? submission.responses : [])
-            .filter(r => r && r.question_id)
-            .map(r => [r.question_id, r.response_text || ''])
-    );
+    const out = {};
+    (submission ? submission.responses : []).forEach(r => {
+        if (!r || !r.question_id) return;
+        const data = (r.response_data && typeof r.response_data === 'object')
+            ? r.response_data : null;
+        if (data && typeof data.choice === 'string') {
+            out[r.question_id] = { choice: data.choice };
+        } else if (data && typeof data.text === 'string') {
+            out[r.question_id] = { text: data.text };
+        } else {
+            out[r.question_id] = { text: r.response_text || '' };
+        }
+    });
+    return out;
 }
 
 function feedbackMap() {
@@ -272,8 +308,33 @@ function renderQuestions() {
     const submitted = isSubmitted();
     document.querySelectorAll('.answer-input').forEach(input => {
         const qid = input.dataset.qid;
-        if (qid in answers) input.value = answers[qid];
+        if (qid in answers) input.value = answers[qid].text || '';
         input.disabled = submitted;
+    });
+    document.querySelectorAll('.answer-choices').forEach(group => {
+        const saved = answers[group.dataset.qid] || {};
+        const picked = (saved.choice !== undefined && saved.choice !== null)
+            ? group.querySelector(
+                `input[value="${CSS.escape(saved.choice)}"]`) : null;
+        group.querySelectorAll('input').forEach(input => {
+            input.checked = picked ? input === picked : false;
+            input.disabled = submitted;
+        });
+        // A saved choice naming an option the teacher edited away must
+        // never silently vanish (#68): say so, and let the student pick
+        // again — submitting then stores the new choice.
+        const slot = document.querySelector(
+            `[data-stale-for="${CSS.escape(group.dataset.qid)}"]`);
+        if (slot) {
+            if (saved.choice && !picked) {
+                slot.textContent = 'Your saved answer selected an option '
+                    + 'that no longer exists — pick one of the options '
+                    + 'below to replace it.';
+                slot.hidden = false;
+            } else {
+                slot.hidden = true;
+            }
+        }
     });
     // .value changes fire no events; refit the answer textareas here.
     if (typeof autosizeAll === 'function') autosizeAll();
@@ -450,14 +511,32 @@ async function loadSubmission() {
 }
 
 async function pushResponses() {
-    // Full replace: every non-empty textarea becomes a text response,
-    // every visible document question exports its live DOM snapshot.
+    // Full replace, canonical per type (#68): text answers carry
+    // question_type + response_data {text} (short-answer capped at 256
+    // by the input), MCQ answers carry {choice} — the selected option's
+    // stable id — and unanswered MCQs are omitted (campus has no empty
+    // choice). Every visible document question exports its live DOM
+    // snapshot (already canonical, #78).
+    const types = SHARE.questionTypes || {};
     const responses = [...document.querySelectorAll('.answer-input')]
         .filter(input => input.value.trim())
-        .map(input => ({
-            question_id: input.dataset.qid,
-            response_text: input.value.trim(),
-        }));
+        .map(input => {
+            const qid = input.dataset.qid;
+            return {
+                question_id: qid,
+                question_type: types[qid] || 'free-response',
+                response_data: { text: input.value.trim() },
+            };
+        });
+    document.querySelectorAll('.answer-choices').forEach(group => {
+        const picked = group.querySelector('input:checked');
+        if (!picked) return;
+        responses.push({
+            question_id: group.dataset.qid,
+            question_type: 'multiple-choice',
+            response_data: { choice: picked.value },
+        });
+    });
     responses.push(...await exportDocumentAnswers());
 
     if (submission) {
@@ -665,6 +744,12 @@ function escapeHtml(text) {
 
 document.addEventListener('input', event => {
     if (event.target.classList && event.target.classList.contains('answer-input')) {
+        dirty = true;
+    }
+});
+// MCQ picks are change events on the radio inputs (#68).
+document.addEventListener('change', event => {
+    if (event.target.classList && event.target.classList.contains('answer-choice')) {
         dirty = true;
     }
 });

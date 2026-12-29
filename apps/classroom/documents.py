@@ -280,11 +280,13 @@ def inject_export_runtime(html: str, question_id: str, parent: str | None) -> st
 RENDER_TEXTAREA = "textarea"       # multi-line free text (free-response)
 RENDER_TEXT = "text"               # single-line input (short-answer)
 RENDER_DOCUMENT = "document"       # embedded doc + export flow
+RENDER_CHOICE = "choice"           # radio group (multiple-choice, #68)
 
 RENDERERS = {
     "free-response": RENDER_TEXTAREA,
     "short-answer": RENDER_TEXT,
     DOCUMENT_TYPE_ID: RENDER_DOCUMENT,
+    "multiple-choice": RENDER_CHOICE,
 }
 
 
@@ -292,6 +294,46 @@ def renderer_for(question) -> str:
     """The renderer key for a question's type, or "" when this app has
     no renderer for it yet."""
     return RENDERERS.get(question_type_id(question), "")
+
+
+def question_data(question) -> dict:
+    """The question's type-specific configuration ({} when unset);
+    tolerant of both model objects and dict-shaped questions."""
+    if isinstance(question, dict):
+        data = question.get("data")
+    else:
+        data = getattr(question, "data", None)
+    return data if isinstance(data, dict) else {}
+
+
+def mcq_options(question) -> list[dict]:
+    """A multiple-choice question's options as [{'id', 'text'}, ...];
+    stored order — display order is mcq_display_order's job (#68)."""
+    options = question_data(question).get("options")
+    return [o for o in options if isinstance(o, dict)] if isinstance(
+        options, list) else []
+
+
+def mcq_display_order(question, seed: str) -> list[dict]:
+    """The question's options in the display order for one student.
+
+    `randomize` is a renderer hint (campus schema): storage and answers
+    are order-independent. The order must be STABLE per student+question
+    — a re-render (save draft, submit, reopen) must not reshuffle mid
+    attempt (#68) — so this is a pure function of (seed, question id),
+    Fisher-Yates over sha256-derived bytes. No random module: its
+    sequence is not a documented cross-version contract.
+    """
+    options = mcq_options(question)
+    if not question_data(question).get("randomize"):
+        return options
+    key = f"{seed}:{question_id(question)}".encode()
+    order = list(options)
+    for i in range(len(order) - 1, 0, -1):
+        digest = sha256(key + str(i).encode()).digest()
+        j = int.from_bytes(digest[:8], "big") % (i + 1)
+        order[i], order[j] = order[j], order[i]
+    return order
 
 
 def question_id(question) -> str | None:

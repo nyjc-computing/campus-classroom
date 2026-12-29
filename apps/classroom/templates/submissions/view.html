@@ -136,9 +136,15 @@ function renderQuestionWithResponse(q, submission) {
     if (isGroupNode(q)) {
         return renderGroupNode(q);
     }
-    if ((q.type || 'free-response') === 'document') {
+    const typeId = q.type || 'free-response';
+    if (typeId === 'document') {
         return renderDocumentResponse(q, submission);
     }
+    if (typeId === 'multiple-choice') {
+        return renderMcqResponse(q, submission);
+    }
+    // Text types (free-response, short-answer): canonical-first read —
+    // response_data.text, falling back to the legacy mirror (#68).
     const response = submission.responses.find(r => r.question_id === q.id);
     const feedback = submission.feedback.find(f => f.question_id === q.id);
     const level = q.id.split('.').length;
@@ -148,6 +154,7 @@ function renderQuestionWithResponse(q, submission) {
         <div class="question-item mb-4 p-3" style="margin-left: ${indent}px">
             <div>
                 <strong>${escapeHtml(q.id)}</strong>
+                ${typeId === 'short-answer' ? '<span class="badge text-bg-light border ms-1">Short answer</span>' : ''}
                 ${q.prompt ? `<div class="text-muted small mb-2 md-body">${campusMarkdown(q.prompt)}</div>` : ''}
                 <div class="mb-2 md-body">${campusMarkdown(q.question)}</div>
             </div>
@@ -160,20 +167,97 @@ function renderQuestionWithResponse(q, submission) {
                     rows="3"
                     ${(submission.submitted_at || readOnly) ? 'disabled' : ''}
                     placeholder="${submission.submitted_at ? 'No response provided' : (readOnly ? 'No response provided' : 'Type your response...')}"
-                    onchange="autoSave('${q.id}', this.value)">${escapeHtml(response?.response_text || '')}</textarea>
+                    onchange="autoSave('${q.id}', this.value)">${escapeHtml(responseTextOf(response))}</textarea>
             </div>
 
-            ${feedback ? `
-                <div class="feedback-box">
-                    <label class="form-label text-muted small">Teacher Feedback:</label>
-                    <div class="feedback-content p-3 bg-light border rounded">
-                        ${escapeHtml(feedback.feedback_text)}
-                        <div class="text-muted small mt-2">
-                            ${feedback.teacher_id} | ${timestamp(feedback.created_at)}
-                        </div>
-                    </div>
+            ${feedbackBlock(feedback)}
+        </div>
+    `;
+}
+
+// --- typed response reads + MCQ review (#68) ---------------------------------
+
+function responseTextOf(response) {
+    // Canonical response_data.text first; legacy payloads answer through
+    // the response_text mirror (campus keeps both in sync server-side).
+    if (response && response.response_data
+            && typeof response.response_data.text === 'string') {
+        return response.response_data.text;
+    }
+    return (response && response.response_text) || '';
+}
+
+function mcqChoiceOf(response) {
+    return (response && response.response_data
+            && typeof response.response_data.choice === 'string')
+        ? response.response_data.choice : null;
+}
+
+function mcqOptionText(q, choiceId) {
+    const options = (q.data && q.data.options) || [];
+    const found = options.find(o => o.id === choiceId);
+    return found ? found.text : null;
+}
+
+function feedbackBlock(feedback) {
+    if (!feedback) return '';
+    return `
+        <div class="feedback-box">
+            <label class="form-label text-muted small">Teacher Feedback:</label>
+            <div class="feedback-content p-3 bg-light border rounded">
+                ${escapeHtml(feedback.feedback_text)}
+                <div class="text-muted small mt-2">
+                    ${feedback.teacher_id} | ${timestamp(feedback.created_at)}
                 </div>
-            ` : ''}
+            </div>
+        </div>
+    `;
+}
+
+// MCQ review shows the chosen option's TEXT resolved through the
+// assignment's questions (the stored answer is only the option id).
+// A choice naming an option the teacher later edited away renders an
+// explicit placeholder — never the wrong option (#68).
+function renderMcqResponse(q, submission) {
+    const response = submission.responses.find(r => r.question_id === q.id);
+    const feedback = submission.feedback.find(f => f.question_id === q.id);
+    const level = q.id.split('.').length;
+    const indent = (level - 1) * 24;
+    const choiceId = mcqChoiceOf(response);
+    const chosenText = choiceId ? mcqOptionText(q, choiceId) : null;
+    let answerHtml;
+    if (!choiceId) {
+        answerHtml = `<div class="small text-muted mt-1">No option selected.</div>`;
+    } else if (chosenText !== null) {
+        answerHtml = `
+            <div class="border rounded p-2 bg-white mt-1">
+                <i class="bi bi-record-circle me-1 text-primary"></i>
+                ${escapeHtml(chosenText)}
+            </div>`;
+    } else {
+        answerHtml = `
+            <div class="alert alert-warning small mb-0 mt-1">
+                <i class="bi bi-exclamation-triangle me-1"></i>
+                The saved answer names an option that no longer exists
+                (id <code>${escapeHtml(choiceId)}</code>).
+            </div>`;
+    }
+
+    return `
+        <div class="question-item mb-4 p-3" style="margin-left: ${indent}px">
+            <div>
+                <strong>${escapeHtml(q.id)}</strong>
+                <span class="badge text-bg-light border ms-1">Multiple choice</span>
+                ${q.prompt ? `<div class="text-muted small mb-2 md-body">${campusMarkdown(q.prompt)}</div>` : ''}
+                <div class="mb-2 md-body">${campusMarkdown(q.question)}</div>
+            </div>
+
+            <div class="response-box">
+                <label class="form-label text-muted small">${readOnly ? "Student's Response:" : "Your Response:"}</label>
+                ${answerHtml}
+            </div>
+
+            ${feedbackBlock(feedback)}
         </div>
     `;
 }
@@ -260,6 +344,10 @@ function autoSave(questionId, value) {
     if (readOnly) return;  // read-only review (#104): students never save here
     clearTimeout(autoSaveTimeouts[questionId]);
     autoSaveTimeouts[questionId] = setTimeout(async () => {
+        // Canonical typed writes (#68): question_type + response_data;
+        // campus synthesizes the legacy response_text mirror server-side.
+        const q = assignment.questions.find(p => p.id === questionId);
+        const type = (q && q.type) || 'free-response';
         await fetch(`${CAMPUS_API_BASE}/submissions/${submissionId}/responses`, {
             method: 'POST',
             headers: {
@@ -268,7 +356,8 @@ function autoSave(questionId, value) {
             },
             body: JSON.stringify({
                 question_id: questionId,
-                response_text: value
+                question_type: type,
+                response_data: { text: value }
             })
         });
     }, 1000);

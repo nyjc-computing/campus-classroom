@@ -661,6 +661,21 @@ def create_app():
             documents.question_id(q): documents.renderer_for(q)
             for q in questions if documents.question_id(q)
         }
+        # Typed questions (#68): the save path needs each question's
+        # registry type (canonical response_data per type), and MCQ
+        # options render in the per-student display order — stable per
+        # student+question so a re-render never reshuffles mid attempt.
+        question_types = {
+            documents.question_id(q): documents.question_type_id(q)
+            for q in questions if documents.question_id(q)
+        }
+        mcq_orders = {
+            documents.question_id(q): documents.mcq_display_order(
+                q, seed=str(flask.g.user.id))
+            for q in questions
+            if documents.question_id(q)
+            and documents.question_type_id(q) == "multiple-choice"
+        }
         # Group nodes: ids that parent dotted children (the builder emits
         # them question-less and type-less) render as passage sections.
         # Detected by children — not by empty text — so an unsupported
@@ -685,6 +700,8 @@ def create_app():
             courses=courses,
             pinned_course=pinned_course,
             question_renderers=question_renderers,
+            question_types=question_types,
+            mcq_orders=mcq_orders,
             group_ids=group_ids,
             embed_urls=embed_urls,
             embed_origin=documents.embed_origin(),
