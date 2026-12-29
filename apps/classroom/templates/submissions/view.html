@@ -37,6 +37,15 @@ const assignment = {
     title: {{ assignment_title | tojson }},
     questions: {{ assignment_questions | tojson }},
 };
+// The submitting student's identity (#200): the campus id IS the school
+// email; the display name resolves server-side (campus directory, else
+// the Classroom roster of the assignment's linked courses) and may be
+// null — the header then shows the email alone.
+const studentEmail = {{ student_email | tojson }};
+const studentName = {{ student_name | tojson }};
+const studentLabel = studentName
+    ? `${studentName} (${studentEmail})`
+    : studentEmail;
 
 async function loadSubmission() {
     try {
@@ -71,7 +80,8 @@ async function loadSubmission() {
             <div class="submission-header mb-4">
                 <h4>Student Responses</h4>
                 <p class="text-muted">
-                    Status: ${submission.submitted_at ? 'Submitted' : 'Draft'}
+                    Student: ${escapeHtml(studentLabel)}
+                    | Status: ${submission.submitted_at ? 'Submitted' : 'Draft'}
                     ${submission.updated_at ? `| Last updated: ${timestamp(submission.updated_at)}` : ''}
                 </p>
             </div>

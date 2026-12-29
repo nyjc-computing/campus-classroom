@@ -506,7 +506,9 @@ def create_app():
         /api/v1/assignments/<id> stays creator-only (a co-tutor must not
         land in the builder), and this route is already reviewer-gated —
         so it passes the questions down itself. One fewer client round
-        trip, too.
+        trip, too. The submitting student's identity (email + best-effort
+        display name, #200) resolves the same way, so reviewers can tell
+        whose work they are reading.
         """
         user_id = flask.g.user.id
         with campus_session.user_session() as client:
@@ -535,12 +537,51 @@ def create_app():
                     and not enrollment.can_review(assignment, user_id)):
                 flask.abort(404)
 
+            # Student identity for the page header (#200): the campus id
+            # IS the school email; a display name is best-effort. The
+            # users directory carries staff rows only, so the Classroom
+            # roster of the assignment's linked courses (on the viewer's
+            # connection, resolved after the campus session below) is the
+            # authoritative student name source. Both lookups degrade to
+            # the bare email — a dead bridge or an absent directory row
+            # must never fail the page.
+            student_email = str(getattr(submission, "student_id", ""))
+            student_name = None
+            try:
+                student_name = client.api.users.get(
+                    student_email).get("name") or None
+            except cauth.CampusSessionExpiredError:
+                raise  # #98: a dying grant redirects to re-auth, never degrades
+            except Exception:
+                pass  # no directory row (students) / no group-read: email only
+
         # CampusSessionExpiredError propagates: the app-wide handler
         # redirects browser paths into the campus OAuth flow (#98).
+        if not student_name:
+            link_course_ids = [
+                getattr(link, "course_id", None)
+                for link in (assignment.classroom_links or [])
+            ]
+            link_course_ids = [c for c in link_course_ids if c]
+            if link_course_ids:
+                try:
+                    with cauth.with_classroom_session() as classroom:
+                        for course_id in link_course_ids:
+                            student_name = classroom.course_students_name_map(
+                                course_id).get(student_email)
+                            if student_name:
+                                break
+                except cauth.CampusSessionExpiredError:
+                    raise
+                except cauth.ClassroomAuthError:
+                    pass  # degraded: the email line alone still shows who
+
         return flask.render_template(
             "submissions/view.html",
             submission_id=submission_id,
             read_only=True,
+            student_email=student_email,
+            student_name=student_name,
             assignment_title=getattr(
                 assignment, "title", submission.assignment_id),
             assignment_questions=(
