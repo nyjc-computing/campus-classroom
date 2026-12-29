@@ -775,6 +775,37 @@ class ClassroomClient:
             params["pageToken"] = next_token
         return mapping
 
+    def course_students_name_map(self, course_id: str) -> dict[str, str]:
+        """School email -> Google profile full name for one course's
+        roster (same courses.students.list call as the email map;
+        classroom.rosters.readonly, in CLASSROOM_SCOPES_MVP).
+
+        The student display name for review surfaces (#200): the campus
+        users directory carries staff rows only, so the Classroom
+        roster is the authoritative name source for students. Students
+        absent from the roster simply miss the map. Follows
+        nextPageToken, capped like courses_list.
+        """
+        params: dict = {}
+        names: dict[str, str] = {}
+        for _ in range(_COURSES_MAX_PAGES):
+            data = self.request(
+                "GET",
+                f"v1/courses/{course_id}/students",
+                params=params,
+            )
+            for student in data.get("students", []):
+                profile = student.get("profile") or {}
+                email = profile.get("emailAddress")
+                fullname = (profile.get("name") or {}).get("fullName")
+                if email and fullname:
+                    names[email] = fullname
+            next_token = data.get("nextPageToken")
+            if not next_token:
+                return names
+            params["pageToken"] = next_token
+        return names
+
     def student_submission_modify_attachments(
             self, course_id: str, coursework_id: str, submission_id: str,
             add_attachments: list[dict],
