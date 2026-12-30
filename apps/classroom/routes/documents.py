@@ -8,14 +8,18 @@ serving.
 immediately before asking the embedded document to serialize itself, so
 every accepted snapshot carries a fresh server-minted nonce.
 
-The campus-apphost browser surface lives under /apps/: /apps/ is the
-public landing page, /apps/add the upload form, /apps/myapps the
-signed-in publisher's own apps, /apps/new a not-yet-implemented
-in-browser authoring stub, and /apps/embed/<a>/<q> the document-
-serving route — all gated to EMBED_MODE=1 so the main origin never
-serves executable teacher HTML (#78). Embed requests carry no Campus
-session cookie (different origin), so auth is the short-lived HMAC
-token the share page minted into the iframe URL.
+The campus-apphost browser surface is root-first (#207): / is the
+public landing page (the shared index rule delegates under
+EMBED_MODE=1), /add the upload form, /myapps the signed-in publisher's
+own apps, /new a not-yet-implemented in-browser authoring stub, and
+/embed/<a>/<q> the document-serving route — all gated to EMBED_MODE=1
+per request so the main origin never serves executable teacher HTML
+(#78). Behind campus-gateway PrefixFix moves the /apps namespace into
+SCRIPT_NAME, so these root rules answer the gateway's /apps/* dispatch
+and url_for emits /apps/… there; the legacy literal /apps/* shapes
+redirect onto the canonical rules, one /apps per hop. Embed requests
+carry no Campus session cookie (different origin), so auth is the
+short-lived HMAC token the share page minted into the iframe URL.
 """
 
 import math
@@ -78,25 +82,16 @@ def register_routes(app: flask.Flask, login_manager):
         nonce, expires_at = documents.mint_export_nonce(assignment_id, question_id)
         return flask.jsonify({"nonce": nonce, "expires_at": expires_at})
 
-    @app.get("/apps/")
-    def apps_landing():
-        """campus-apphost landing page (#81): what this origin hosts.
+    # The /apps/ landing rule is gone (#207): the shared index rule at /
+    # renders the landing under EMBED_MODE=1 (apps/classroom/__init__).
 
-        Public orientation for publishers: the blurb explains that
-        single-file HTML apps uploaded here become embeddable document
-        questions in Campus Classroom; flask_campus login state picks
-        the CTA (signed in → add/myapps, anonymous → sign-in with a
-        next= onto the add form). 404 unless EMBED_MODE=1 — on the main
-        deployment / is the Classroom app.
-        """
-        if not documents.embed_mode():
-            flask.abort(404)
-        return flask.render_template("apps_landing.html")
-
-    @app.get("/apps/myapps")
+    @app.get("/myapps")
     @login_manager.login_required
     def apps_myapps(**_):
         """The signed-in publisher's own apps (#81).
+
+        Root-first rule (#207): behind the gateway /apps/myapps strips
+        here and url_for emits the namespaced shape.
 
         Filtered app-side on uploaded_by_user_id (the registry has no
         server-side filter; the listing is small in dev). ?deployed=
@@ -117,10 +112,11 @@ def register_routes(app: flask.Flask, login_manager):
             updated=flask.request.args.get("updated"),
         )
 
-    @app.get("/apps/add")
+    @app.get("/add")
     @login_manager.login_required
     def apps_add(**_):
-        """Upload page for a new app (#81): slug + single-file HTML.
+        """Upload page for a new app (#81): slug + single-file HTML
+        (root-first rule, #207).
 
         Exists only on the apphost deployment — uploading lives on the
         hosting origin by design. Any signed-in Campus user may publish
@@ -133,10 +129,11 @@ def register_routes(app: flask.Flask, login_manager):
             flask.abort(404)
         return flask.render_template("apps_add.html")
 
-    @app.get("/apps/edit/<slug>")
+    @app.get("/edit/<slug>")
     @login_manager.login_required
     def apps_edit(slug: str, **_):
-        """Edit page for one of the signed-in publisher's own apps (#142).
+        """Edit page for one of the signed-in publisher's own apps
+        (#142; root-first rule, #207).
 
         Owns-only: a signed-in user who does not own the slug gets the
         same 404 as an unknown slug, so the surface does not reveal
@@ -168,10 +165,11 @@ def register_routes(app: flask.Flask, login_manager):
             size_kb=size_kb,
         )
 
-    @app.get("/apps/new")
+    @app.get("/new")
     @login_manager.login_required
     def apps_new(**_):
-        """Placeholder for in-browser app creation (#81).
+        """Placeholder for in-browser app creation (#81; root-first
+        rule, #207).
 
         The route exists so the IA is stable (nav/landing can link it);
         authoring in the browser is not implemented yet — the page says
@@ -385,9 +383,13 @@ def register_routes(app: flask.Flask, login_manager):
             **({"warning": warning} if warning else {}),
         }), 200
 
-    @app.get("/apps/embed/<assignment_id>/<question_id>")
+    @app.get("/embed/<assignment_id>/<question_id>")
     def embed_document(assignment_id: str, question_id: str):
         """Serve a document question's HTML from the embed origin (#78).
+
+        Root-first rule (#207): published embed URLs are the gateway
+        shape /apps/embed/<a>/<q>, which PrefixFix strips onto this
+        rule; documents.embed_url_for keeps minting that shape.
 
         404s unless EMBED_MODE=1 — the main origin must never serve
         executable teacher HTML. Reads the assignment through the
@@ -446,6 +448,22 @@ def register_routes(app: flask.Flask, login_manager):
             f"{frame_ancestors}; base-uri 'none'; form-action 'none'"
         )
         return response
+
+    # Legacy origin-shape alias (#207): the apphost's routes carried a
+    # literal /apps prefix before the root-first migration. Each hop
+    # strips one /apps (raw SCRIPT_NAME-free target), so both the
+    # single origin shape (/apps/add) and the doubled gateway-era
+    # shapes (/apps/apps/add) converge on the canonical rules in
+    # bounded hops. Gateway hits never reach it — PrefixFix strips the
+    # namespace before routing. EMBED_MODE=1 only, like the surface it
+    # serves.
+    @app.get("/apps")
+    @app.get("/apps/")
+    @app.get("/apps/<path:rest>")
+    def apps_legacy_alias(rest: str | None = None):
+        if not documents.embed_mode():
+            flask.abort(404)
+        return flask.redirect("/" + (rest or ""))
 
 
 def _find_question(assignment, question_id: str):

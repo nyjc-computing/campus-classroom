@@ -222,14 +222,13 @@ ROUTE_PAGES = [
     ("/addon/discovery", "addon/discovery", False),
 ]
 
-# (origin path, gateway path, name). The apphost's routes carry the
-# literal /apps prefix on its own origin (published embed URLs are
-# absolute), so behind the gateway its pages resolve at /apps/apps/...
-# — the documented issue #170 item 4 shape, not changed by this PR.
+# (origin path, gateway path, name). The apphost is root-first (#207):
+# origin paths are the root shapes; behind the gateway PrefixFix strips
+# /apps onto them, so its pages resolve at the single /apps/... shape.
 APP_PAGES = [
-    ("/apps/", "/apps/apps/", "apps_landing"),
-    ("/apps/add", "/apps/apps/add", "apps_add"),
-    ("/apps/edit/sweep-app", "/apps/apps/edit/sweep-app", "apps_edit"),
+    ("/", "/apps/", "apps_landing"),
+    ("/add", "/apps/add", "apps_add"),
+    ("/edit/sweep-app", "/apps/edit/sweep-app", "apps_edit"),
 ]
 
 ADDON_CONTEXT = {
@@ -306,11 +305,12 @@ def sweep(name, html, gateway_prefix, expect_globals=True, namespace=""):
 def sweep_no_double_namespace(name, html):
     """The #162 regression shape: the literal mount rode the route path
     AND PrefixFix's SCRIPT_NAME, emitting /classroom/classroom/static.
-    (The apphost's /apps/apps/<route> shape is its documented literal
-    prefix, issue #170 item 4 — only its static must stay single.)"""
+    Both deployments are root-first now (#207), so no doubled shape may
+    appear anywhere — the apphost's former /apps/apps literal prefix
+    retired with its rescue hook."""
     check(f"{name}: static carries no double namespace",
           "/classroom/classroom/static" not in html
-          and "/apps/apps/static" not in html, True)
+          and "/apps/apps" not in html, True)
 
 
 print("== classroom deployment (route-rendered pages) ==")

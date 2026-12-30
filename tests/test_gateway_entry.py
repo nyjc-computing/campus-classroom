@@ -120,10 +120,13 @@ os.environ["EMBED_MODE"] = "1"
 client = create_app().test_client()
 
 r = via_gateway(client, "/apps/add", "/apps")
-check("apphost: gateway-hosted request keeps the /apps prefix",
-      location(r), f"{ORIGIN}/apps/add")
+check("apphost: gateway-hosted request forwards the stripped root shape",
+      location(r), f"{ORIGIN}/add")
 
 r = client.get("/apps/add")
+check("apphost origin: legacy /apps shape redirects onto the canonical rule",
+      (r.status_code, location(r)), (302, "/add"))
+r = client.get("/add")
 check("apphost origin: anonymous publisher page redirects to login",
       r.status_code, 302)
 login = location(r)
@@ -233,23 +236,31 @@ check("flag on: gateway-emulated /health answers",
 os.environ["EMBED_MODE"] = "1"
 client = create_app().test_client()
 r = client.get("/apps/add", headers={"Host": "origin.example"})
-check("flag on: apphost origin hit adds the namespace once",
-      location(r), f"{GATEWAY}/apps/apps/add")
+check("flag on: apphost legacy origin shape adds the namespace once "
+      "(the alias prefix strips first)",
+      location(r), f"{GATEWAY}/apps/add")
+
+r = client.get("/add", headers={"Host": "origin.example"})
+check("flag on: apphost canonical origin shape adds the namespace once",
+      location(r), f"{GATEWAY}/apps/add")
 
 r = client.get("/health", headers={"Host": "origin.example"})
 check("flag on: apphost origin /health answers, never redirects",
       (r.status_code, r.data), (200, b"ok"))
 
 r = via_gateway(client, "/apps/add", "/apps", host="gateway.example")
-check("flag on: apphost single-prefix gateway hit bounces to the "
-      "double shape (typed URLs, stale links, login next=)",
-      location(r), "/apps/apps/add")
-r = via_gateway(client, "/apps/myapps?x=1", "/apps", host="gateway.example")
-check("… with the query intact",
-      location(r), "/apps/apps/myapps?x=1")
-check("… and is not a 404", r.status_code, 302)
+check("flag on: gateway /apps/add strips onto the canonical rule "
+      "(single shape — the #81 rescue doubling is retired)",
+      r.status_code, 302)
+check("… bouncing to sign-in with the namespaced next= (fc#57)",
+      location(r), "/apps/login?next=/apps/add")
+
 check("apphost origin: unknown paths bounce to the gateway (flag on)",
-      client.get("/add").status_code, 302)
+      client.get("/unknown-junk", headers={"Host": "origin.example"}
+                 ).status_code, 302)
+check("… carrying the namespace once",
+      client.get("/unknown-junk", headers={"Host": "origin.example"}
+                 ).headers["Location"], f"{GATEWAY}/apps/unknown-junk")
 
 # --- result -----------------------------------------------------------------
 
