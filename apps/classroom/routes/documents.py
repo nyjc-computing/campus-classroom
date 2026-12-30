@@ -451,19 +451,21 @@ def register_routes(app: flask.Flask, login_manager):
 
     # Legacy origin-shape alias (#207): the apphost's routes carried a
     # literal /apps prefix before the root-first migration. Each hop
-    # strips one /apps (raw SCRIPT_NAME-free target), so both the
-    # single origin shape (/apps/add) and the doubled gateway-era
-    # shapes (/apps/apps/add) converge on the canonical rules in
-    # bounded hops. Gateway hits never reach it — PrefixFix strips the
-    # namespace before routing. EMBED_MODE=1 only, like the surface it
-    # serves.
+    # strips one /apps, so both the single origin shape (/apps/add) and
+    # the doubled gateway-era shapes (/apps/apps/add — minted into
+    # browsers before the migration) converge on the canonical rules in
+    # bounded hops. The target carries SCRIPT_NAME: behind the gateway
+    # a raw root path would leave the namespace (gateway-root /add
+    # 404s — caught live 2026-12-30), while on the origin SCRIPT_NAME
+    # is empty and the path is the plain root shape. EMBED_MODE=1
+    # only, like the surface it serves.
     @app.get("/apps")
     @app.get("/apps/")
     @app.get("/apps/<path:rest>")
     def apps_legacy_alias(rest: str | None = None):
         if not documents.embed_mode():
             flask.abort(404)
-        return flask.redirect("/" + (rest or ""))
+        return flask.redirect(flask.request.script_root + "/" + (rest or ""))
 
 
 def _find_question(assignment, question_id: str):
