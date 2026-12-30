@@ -52,17 +52,35 @@ STATUS_ALREADY_LINKED = "already_linked"
 STATUS_ERROR = "error"
 
 
-def _view_uris(origin: str) -> dict:
+def _share_url(assignment_id: str, course_id: str) -> str:
+    """Absolute gated share URL for one course (the Link Material target).
+
+    full_url_for = canonical origin (PUBLIC_URL) + flask.url_for, and
+    url_for rides SCRIPT_NAME: behind campus-gateway this emits the
+    namespaced /classroom/a/<id> — the gateway routes no bare /a, so a
+    namespace-less material 404s (issue #204) — while the origin
+    deployment keeps the root shape. The pinned course tells the share
+    page (#14) which class a submission opened from.
+    """
+    return campus_url.full_url_for(
+        "assignment_share", assignment_id=assignment_id, course=course_id)
+
+
+def _view_uris() -> dict:
     """teacher/student/review view URIs for CreateAddOnAttachment.
 
+    full_url_for keeps these on the canonical origin with the gateway
+    namespace (Classroom iframes them from the public web; a bare
+    /addon/* path 404s at campus.nyjc.app since the 2026-11-27 flip).
     Bare route URLs: Google Classroom appends courseId, itemId,
     attachmentId (and submissionId for review) itself when it iframes
     them. Real in-iframe context handling is session #4's scope.
     """
     return {
-        "teacherViewUri": {"uri": f"{origin}/addon/teacher"},
-        "studentViewUri": {"uri": f"{origin}/addon/student"},
-        "studentWorkReviewUri": {"uri": f"{origin}/addon/review"},
+        "teacherViewUri": {"uri": campus_url.full_url_for("addon_teacher")},
+        "studentViewUri": {"uri": campus_url.full_url_for("addon_student")},
+        "studentWorkReviewUri": {
+            "uri": campus_url.full_url_for("addon_review")},
     }
 
 
@@ -123,7 +141,6 @@ def send_assignment_to_classroom(
         coursework_url} — coursework_url lands the teacher on the
         course's Classwork tab in the Classroom web UI
     """
-    origin = campus_url.canonical_origin()
     links_by_course = {
         link.course_id: link for link in (assignment.classroom_links or [])
     }
@@ -143,17 +160,15 @@ def send_assignment_to_classroom(
                 "coursework_url": coursework_ui_link(course_id),
             })
             continue
-        # Per-course share URL: the pinned course tells the share page
-        # (#14) which class a submission opened from.
-        share_url = f"{origin}/a/{assignment.id}?course={course_id}"
         outcomes.append(_send_to_course(
-            campus_client, classroom, assignment, course_id, origin, share_url,
+            campus_client, classroom, assignment, course_id,
+            _share_url(assignment.id, course_id),
         ))
     return outcomes
 
 
 def _send_to_course(
-    campus_client, classroom, assignment, course_id, origin, share_url
+    campus_client, classroom, assignment, course_id, share_url
 ) -> dict:
     """Send one assignment to one course; never raises for API failures."""
     base = {
@@ -198,7 +213,7 @@ def _send_to_course(
         try:
             attachment = classroom.addon_attachment_create(
                 course_id, coursework_id,
-                {"title": assignment.title, **_view_uris(origin)},
+                {"title": assignment.title, **_view_uris()},
             )
             attachment_id = attachment.get("id")
         except cauth.ClassroomAPIError as err:

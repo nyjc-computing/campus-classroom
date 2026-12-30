@@ -23,6 +23,12 @@ literals. The CAMPUS_* constant assignments themselves are exempt:
 assertions match href=/fetch( syntax, not raw script text, so tojson'd
 constant values never false-positive.
 
+Rendering cannot cover the URLs this app hands to Google (the mirror
+review chip, the coursework share link material, the add-on view URIs —
+issue #204): they are composed in Python and POSTed straight to the
+Classroom API. A final section calls those builders directly under both
+request shapes and asserts the absolute URLs they emit.
+
 Network seams are faked the scripts/verify_issue_*.py way: a fake
 push_context seeds the signed-in user from the flask session, and the
 enrollment helpers plus the campus session are stubbed with in-memory
@@ -63,7 +69,13 @@ os.environ.pop("EMBED_ORIGIN", None)
 import campus.flask_campus.context as flask_context  # noqa: E402
 import flask  # noqa: E402
 
-from apps.classroom import campus_session, create_app, enrollment  # noqa: E402
+from apps.classroom import (  # noqa: E402
+    campus_session,
+    classroom_sync,
+    create_app,
+    enrollment,
+    submission_mirror,
+)
 
 logging.getLogger("apps.classroom").setLevel(logging.CRITICAL)
 
@@ -210,14 +222,13 @@ ROUTE_PAGES = [
     ("/addon/discovery", "addon/discovery", False),
 ]
 
-# (origin path, gateway path, name). The apphost's routes carry the
-# literal /apps prefix on its own origin (published embed URLs are
-# absolute), so behind the gateway its pages resolve at /apps/apps/...
-# — the documented issue #170 item 4 shape, not changed by this PR.
+# (origin path, gateway path, name). The apphost is root-first (#207):
+# origin paths are the root shapes; behind the gateway PrefixFix strips
+# /apps onto them, so its pages resolve at the single /apps/... shape.
 APP_PAGES = [
-    ("/apps/", "/apps/apps/", "apps_landing"),
-    ("/apps/add", "/apps/apps/add", "apps_add"),
-    ("/apps/edit/sweep-app", "/apps/apps/edit/sweep-app", "apps_edit"),
+    ("/", "/apps/", "apps_landing"),
+    ("/add", "/apps/add", "apps_add"),
+    ("/edit/sweep-app", "/apps/edit/sweep-app", "apps_edit"),
 ]
 
 ADDON_CONTEXT = {
@@ -294,11 +305,12 @@ def sweep(name, html, gateway_prefix, expect_globals=True, namespace=""):
 def sweep_no_double_namespace(name, html):
     """The #162 regression shape: the literal mount rode the route path
     AND PrefixFix's SCRIPT_NAME, emitting /classroom/classroom/static.
-    (The apphost's /apps/apps/<route> shape is its documented literal
-    prefix, issue #170 item 4 — only its static must stay single.)"""
+    Both deployments are root-first now (#207), so no doubled shape may
+    appear anywhere — the apphost's former /apps/apps literal prefix
+    retired with its rescue hook."""
     check(f"{name}: static carries no double namespace",
           "/classroom/classroom/static" not in html
-          and "/apps/apps/static" not in html, True)
+          and "/apps/apps" not in html, True)
 
 
 print("== classroom deployment (route-rendered pages) ==")
@@ -351,6 +363,38 @@ check("question-builder.js: no '/api/v1/apps' literal",
       "'/api/v1/apps'" in builder, False)
 check("question-builder.js: composes from CAMPUS_API_BASE",
       "window.CAMPUS_API_BASE" in builder, True)
+
+print("== server-built absolute URLs (handed to Google, never rendered) ==")
+# Issue #204: the mirror review chip, the coursework share link and the
+# add-on view URIs are composed in Python and POSTed straight to Google,
+# so the rendered-HTML sweep above cannot see them. They must carry the
+# canonical origin AND the gateway namespace when the mirror/send request
+# arrives through the gateway (SCRIPT_NAME=/classroom); root shapes at
+# the origin, matching the template rules.
+with app.test_request_context("/sweep-probe", base_url=ORIGIN):
+    check("review_url [origin]: root shape",
+          submission_mirror._review_url(SUBMISSION_ID),
+          f"{ORIGIN}/submissions/{SUBMISSION_ID}")
+    check("share_url [origin]: root shape",
+          classroom_sync._share_url(ASSIGNMENT_ID, "course-1"),
+          f"{ORIGIN}/a/{ASSIGNMENT_ID}?course=course-1")
+    check("view_uris [origin]: root shapes",
+          sorted(u["uri"] for u in classroom_sync._view_uris().values()),
+          sorted(f"{ORIGIN}/addon/{v}"
+                 for v in ("review", "student", "teacher")))
+
+with app.test_request_context(
+        "/sweep-probe", base_url=f"{ORIGIN}/classroom"):
+    check("review_url [gateway]: namespaced",
+          submission_mirror._review_url(SUBMISSION_ID),
+          f"{ORIGIN}/classroom/submissions/{SUBMISSION_ID}")
+    check("share_url [gateway]: namespaced",
+          classroom_sync._share_url(ASSIGNMENT_ID, "course-1"),
+          f"{ORIGIN}/classroom/a/{ASSIGNMENT_ID}?course=course-1")
+    check("view_uris [gateway]: namespaced",
+          sorted(u["uri"] for u in classroom_sync._view_uris().values()),
+          sorted(f"{ORIGIN}/classroom/addon/{v}"
+                 for v in ("review", "student", "teacher")))
 
 # --- result -------------------------------------------------------------------
 

@@ -115,20 +115,22 @@ def create_app():
         if urlsplit(origin).netloc.lower() == flask.request.host.lower():
             return None
         if prefix:
-            # The apphost serves its routes under a literal /apps prefix on
-            # its own origin (published embed URLs are absolute), so only the
-            # classroom deployment drops the namespace.
+            # Both deployments are root-first (#207): request.path is
+            # already the namespace-stripped shape, so the forward
+            # carries it as-is.
             path = flask.request.path
-            if documents.embed_mode():
-                path = prefix + path
         else:
             # Direct origin hit with the canonical host elsewhere: rebuild
-            # the gateway-namespaced path. The apphost's origin paths
-            # already carry /apps (see above), and behind the gateway its
-            # namespaced shape is /apps + the /apps-prefixed route — the
-            # namespace is added once, on top of the origin path.
+            # the gateway-namespaced path — the namespace is added once,
+            # on top of the root shape. The apphost's legacy origin
+            # shapes carry its old literal /apps prefix (#207 alias);
+            # strip it first so the bounce lands on the canonical single
+            # gateway shape.
+            path = flask.request.path
+            if documents.embed_mode() and path.startswith("/apps/"):
+                path = path[len("/apps"):]
             namespace = "/apps" if documents.embed_mode() else "/classroom"
-            path = namespace + flask.request.path
+            path = namespace + path
         target = f"{origin}{path}"
         if flask.request.query_string:
             target += f"?{flask.request.query_string.decode(errors='replace')}"
@@ -255,55 +257,45 @@ def create_app():
     # fallback banner.
     campus_session.register_error_handlers(app)
 
-    # campus-apphost containment (#81): a deployment running EMBED_MODE=1
-    # is the dedicated app-hosting origin (campus-apphost) — it serves
-    # the /apps/ surface (landing page, /apps/publish, /apps/embed) plus
-    # the apps JSON API, and nothing else: no /a/, no submissions, no
+    # campus-apphost containment (#81, root-first shapes #207): a
+    # deployment running EMBED_MODE=1 is the dedicated app-hosting origin
+    # (campus-apphost) — it serves the apps surface at its root shapes
+    # (/, /add, /edit/<slug>, /myapps, /new, /embed/<a>/<q>) plus the
+    # apps JSON API, and nothing else: no /a/, no submissions, no
     # general /api/v1/*. A signed-in publisher does get a session there
     # (they authenticated deliberately); embed-origin scripts still have
-    # no campus session to reach because /apps/embed never sets one.
-    # / and /apps redirect into the landing page. Checked per request so
-    # the verify harness can flip the flag; in real deployments it's set
-    # once and never changes.
+    # no campus session to reach because /embed never sets one. The
+    # legacy literal /apps/* shapes stay allowed: the alias route
+    # redirects them onto the canonical rules, one /apps per hop. The
+    # #81-era rescue arm (doubling a stripped path into the literal
+    # shape) is retired — the canonical rules ARE the stripped shapes
+    # now. The exact/prefix split matters: "/add" as a prefix would
+    # admit the classroom addon surface (/addon/*). Checked per request
+    # so the verify harness can flip the flag; in real deployments it's
+    # set once and never changes.
     @app.before_request
     def _apphost_embed_only():
         if not documents.embed_mode():
             return None
         path = flask.request.path
-        if path in {"/", "/apps"}:
-            return flask.redirect(flask.url_for("apps_landing"))
-        # request.path is the namespace-stripped path both on the origin
-        # and behind campus-gateway (PrefixFix moves X-Forwarded-Prefix
-        # into SCRIPT_NAME), and the auth blueprint mounts at the root
-        # since #165, so the auth trio is named by its root shapes. The
-        # #161-era /apps/login names matched no route and dead-ended
-        # publisher sign-in (#169).
         allowed = (
-            path.startswith(("/apps/", "/api/v1/apps", "/static/"))
-            or path in {"/login", "/finalize_login", "/logout", "/health"}
+            path == "/"
+            or path.startswith(("/embed/", "/edit/", "/apps/",
+                                "/api/v1/apps", "/static/"))
+            or path in {"/add", "/myapps", "/new",
+                        "/login", "/finalize_login", "/logout", "/health"}
         )
         if not allowed:
-            gateway_prefix = flask.request.script_root
-            if gateway_prefix:
-                # Behind the gateway the app's literal /apps routes only
-                # resolve at the double shape (namespace + the /apps
-                # path): a single-prefix hit — a typed URL, a stale
-                # link, or the stripped path stored as the login next= —
-                # would 404 here. Bounce it to the resolvable shape
-                # (gateway namespace + this app's literal /apps prefix +
-                # the stripped path); unknown paths still end in 404,
-                # one hop later.
-                target = f"{gateway_prefix}/apps{path}"
-                if flask.request.query_string:
-                    target += (
-                        f"?{flask.request.query_string.decode(errors='replace')}"
-                    )
-                return flask.redirect(target)
             flask.abort(404)
 
     # Register UI routes
     @app.get("/")
     def index():
+        # campus-apphost: / IS the apps landing (#207) — the /apps/
+        # rule moved to the root shape, and this shared rule serves
+        # both deployments. Behind the gateway /apps/ strips here.
+        if documents.embed_mode():
+            return flask.render_template("apps_landing.html")
         # The portal entry (campus.nyjc.app/classroom) lands a signed-in
         # visitor on their assignments list, not the marketing page
         # (user directive 2026-11-28): /assignments shows their
@@ -506,7 +498,9 @@ def create_app():
         /api/v1/assignments/<id> stays creator-only (a co-tutor must not
         land in the builder), and this route is already reviewer-gated —
         so it passes the questions down itself. One fewer client round
-        trip, too.
+        trip, too. The submitting student's identity (email + best-effort
+        display name, #200) resolves the same way, so reviewers can tell
+        whose work they are reading.
         """
         user_id = flask.g.user.id
         with campus_session.user_session() as client:
@@ -535,12 +529,51 @@ def create_app():
                     and not enrollment.can_review(assignment, user_id)):
                 flask.abort(404)
 
+            # Student identity for the page header (#200): the campus id
+            # IS the school email; a display name is best-effort. The
+            # users directory carries staff rows only, so the Classroom
+            # roster of the assignment's linked courses (on the viewer's
+            # connection, resolved after the campus session below) is the
+            # authoritative student name source. Both lookups degrade to
+            # the bare email — a dead bridge or an absent directory row
+            # must never fail the page.
+            student_email = str(getattr(submission, "student_id", ""))
+            student_name = None
+            try:
+                student_name = client.api.users.get(
+                    student_email).get("name") or None
+            except cauth.CampusSessionExpiredError:
+                raise  # #98: a dying grant redirects to re-auth, never degrades
+            except Exception:
+                pass  # no directory row (students) / no group-read: email only
+
         # CampusSessionExpiredError propagates: the app-wide handler
         # redirects browser paths into the campus OAuth flow (#98).
+        if not student_name:
+            link_course_ids = [
+                getattr(link, "course_id", None)
+                for link in (assignment.classroom_links or [])
+            ]
+            link_course_ids = [c for c in link_course_ids if c]
+            if link_course_ids:
+                try:
+                    with cauth.with_classroom_session() as classroom:
+                        for course_id in link_course_ids:
+                            student_name = classroom.course_students_name_map(
+                                course_id).get(student_email)
+                            if student_name:
+                                break
+                except cauth.CampusSessionExpiredError:
+                    raise
+                except cauth.ClassroomAuthError:
+                    pass  # degraded: the email line alone still shows who
+
         return flask.render_template(
             "submissions/view.html",
             submission_id=submission_id,
             read_only=True,
+            student_email=student_email,
+            student_name=student_name,
             assignment_title=getattr(
                 assignment, "title", submission.assignment_id),
             assignment_questions=(

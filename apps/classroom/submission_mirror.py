@@ -13,10 +13,11 @@ demanded with ``CLASSROOM_SCOPES_MIRROR``) through:
    Classroom submission for the CourseWork the campus submission's
    course maps to, and read its state.
 2. ``modifyAttachments`` — attach the per-submission review URL
-   (``origin + /submissions/<id>``, via ``campus.common.utils.url`` —
-   never hand-concatenated hosts) as a url-only link, unless one with
-   the same URL is already attached (match on url, so retries are
-   idempotent).
+   (``/classroom/submissions/<id>`` behind campus-gateway, via
+   ``campus.common.utils.url.full_url_for`` — canonical origin +
+   url_for, so the gateway namespace rides SCRIPT_NAME) as a url-only
+   link, unless one with the same URL is already attached (match on
+   url, so retries are idempotent).
 3. ``turnIn`` — unless already ``TURNED_IN`` (a no-op; Classroom's own
    resubmit semantics cover turning in again after a teacher RETURN).
 
@@ -266,11 +267,14 @@ def _coursework_for_submission(assignment, submission) -> tuple[str, str]:
 def _review_url(submission_id: str) -> str:
     """Absolute per-submission review URL (the chip's target).
 
-    The origin comes from the canonical-origin builder (PUBLIC_URL), the
-    repo guardrail for absolute URL generation.
+    full_url_for = canonical origin (PUBLIC_URL) + flask.url_for, and
+    url_for rides SCRIPT_NAME: behind campus-gateway this emits the
+    namespaced /classroom/submissions/<id> — the gateway routes no bare
+    /submissions, so a namespace-less chip 404s (issue #204) — while the
+    origin deployment keeps the root shape.
     """
-    origin = campus_url.canonical_origin()
-    return f"{origin}/submissions/{submission_id}"
+    return campus_url.full_url_for(
+        "submission_view", submission_id=submission_id)
 
 
 __all__ = [
