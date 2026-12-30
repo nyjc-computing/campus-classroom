@@ -152,13 +152,29 @@ _SCRIPT_RE = re.compile(
 _UNCLOSED_SCRIPT_RE = re.compile(
     r"<script\b[^>]*>.*\Z", re.IGNORECASE | re.DOTALL
 )
-_EVENT_ATTR_RE = re.compile(
-    r"""\son[a-z]{3,}\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE
+# The event-handler / javascript:-URL scrub walks TAGS, not the fully
+# serialized string (#206): regex-over-serialized-string also matched
+# text nodes and benign attribute values that merely looked like
+# ` onclick=x`, silently mangling stored snapshots. Serialized text is
+# safe by construction (`<` always arrives as `&lt;`), so a scan that
+# only rewrites inside `<tag ...>` spans, keyed on the attribute NAME,
+# cannot false-positive; a tag with no hit re-emits byte-for-byte.
+_SNAP_SCAN_RE = re.compile(
+    r"""<!--.*?-->                      # comments are never scrubbed
+      | <(?P<name>[a-zA-Z][^>\s]*)      # tag name
+        (?P<attrs>(?:"[^"]*"|'[^']*'|[^>"']|["'])*)>
+    """,
+    re.VERBOSE | re.DOTALL,
 )
-_JS_URL_ATTR_RE = re.compile(
-    r"""(\s(?:href|src|action|formaction|poster|xlink:href)\s*=\s*)
-        (?:"\s*javascript:[^"]*"|'\s*javascript:[^']*'|javascript:[^\s>]*)""",
-    re.IGNORECASE | re.VERBOSE,
+_ATTR_RE = re.compile(
+    r"""(?P<pre>\s*)(?P<name>[^\s=/>]+)
+        (?P<value>\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?
+    """,
+    re.VERBOSE,
+)
+_EVENT_ATTR_NAME_RE = re.compile(r"on[a-z]{3,}\Z", re.IGNORECASE)
+_JS_URL_ATTRS = frozenset(
+    {"href", "src", "action", "formaction", "poster", "xlink:href"}
 )
 
 
@@ -170,19 +186,83 @@ def _snapshot_nonce(html: str) -> str | None:
     return content.group(1) if content else None
 
 
+def _attr_value(value_part: str) -> tuple[str, str] | None:
+    """(inner text, quote char) of a quoted serialized value ('="…"'),
+    or None when there is no quoted value (absent or unquoted)."""
+    stripped = value_part.lstrip("= \t\n\r\f")
+    quote = stripped[:1]
+    if quote in ('"', "'") and len(stripped) >= 2 and stripped.endswith(quote):
+        return stripped[1:-1], quote
+    return None
+
+
+def _scrub_tag(name: str, attrs: str) -> str | None:
+    """Scrubbed replacement for one serialized tag ('<name attrs>'), or
+    None when nothing in it matches — callers then keep the original
+    bytes. Drops on* attributes whole, empties javascript: URL values,
+    and recursively sanitizes srcdoc values (the old whole-string regex
+    reached into those; the tag walk must keep doing so)."""
+    out: list[str] = []
+    pos = 0
+    for m in _ATTR_RE.finditer(attrs):
+        attr = m.group("name").lower()
+        value = m.group("value") or ""
+        replacement: str | None = None
+        if _EVENT_ATTR_NAME_RE.fullmatch(attr):
+            replacement = ""  # drop attribute, leading whitespace included
+        elif attr in _JS_URL_ATTRS and value:
+            quoted = _attr_value(value)
+            body = quoted[0] if quoted else value.lstrip("= \t\n\r\f")
+            if body.lstrip().lower().startswith("javascript:"):
+                replacement = f'{m.group("pre")}{m.group("name")}=""'
+        elif attr == "srcdoc" and value:
+            quoted = _attr_value(value)
+            if quoted is not None:
+                scrubbed = sanitize_snapshot(quoted[0])
+                if scrubbed != quoted[0]:
+                    replacement = (
+                        f'{m.group("pre")}{m.group("name")}='
+                        f"{quoted[1]}{scrubbed}{quoted[1]}"
+                    )
+        if replacement is not None:
+            out.append(attrs[pos : m.start()])
+            out.append(replacement)
+            pos = m.end()
+    if not out:
+        return None
+    out.append(attrs[pos:])
+    return f"<{name}{''.join(out)}>"
+
+
+def _scrub_within_tags(html: str) -> str:
+    out: list[str] = []
+    pos = 0
+    for m in _SNAP_SCAN_RE.finditer(html):
+        out.append(html[pos : m.start()])
+        if m.group(0).startswith("<!--"):
+            out.append(m.group(0))
+        else:
+            scrubbed = _scrub_tag(m.group("name"), m.group("attrs"))
+            out.append(scrubbed if scrubbed is not None else m.group(0))
+        pos = m.end()
+    out.append(html[pos:])
+    return "".join(out)
+
+
 def sanitize_snapshot(html: str) -> str:
     """Scrub active content from an exported snapshot.
 
     Defense in depth: the review view renders snapshots in a
     script-disabled sandbox, and the harness-authored source was
     sanitised upstream — this keeps the STORED artifact clean no matter
-    what produced it (write-side guarantee from #78).
+    what produced it (write-side guarantee from #78). Script bodies come
+    out whole-string (they cannot false-positive: serialized text holds
+    `&lt;script&gt;`), while event handlers and javascript: URLs are
+    scrubbed per tag (#206) so lookalike text survives untouched.
     """
     html = _SCRIPT_RE.sub("", html)
     html = _UNCLOSED_SCRIPT_RE.sub("", html)
-    html = _EVENT_ATTR_RE.sub("", html)
-    html = _JS_URL_ATTR_RE.sub(lambda m: m.group(1) + '""', html)
-    return html
+    return _scrub_within_tags(html)
 
 
 def enforce_document_responses(assignment, responses) -> None:
