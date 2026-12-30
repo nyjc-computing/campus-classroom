@@ -87,8 +87,26 @@ function createQuestionCard(level = 1) {
                     <label class="form-label small text-muted">Type</label>
                     <select class="form-select form-select-sm question-type" onchange="onQuestionTypeChange(this)">
                         <option value="free-response">Free response</option>
+                        <option value="short-answer">Short answer</option>
+                        <option value="multiple-choice">Multiple choice</option>
                         <option value="document">Interactive document</option>
                     </select>
+                </div>
+                <div class="question-mcq-config d-none mb-0">
+                    <div class="mcq-options"></div>
+                    <button type="button" class="btn btn-sm btn-outline-primary mb-2"
+                            onclick="addMcqOptionRow(this.closest('.question-card'))">
+                        <i class="bi bi-plus"></i> Add option
+                    </button>
+                    <div class="form-check small">
+                        <input class="form-check-input mcq-randomize" type="checkbox">
+                        <label class="form-check-label text-muted">Shuffle
+                            option order per student (answers are
+                            order-independent)</label>
+                    </div>
+                    <div class="form-text text-muted">Each option keeps a
+                        stable id once created — editing its text never
+                        orphans submitted answers.</div>
                 </div>
                 <div class="question-doc-config d-none mb-0">
                     <div class="doc-app-actions">
@@ -198,8 +216,11 @@ function refreshAllAppSelects() {
 
 function onQuestionTypeChange(select) {
     const card = select.closest('.question-card');
-    const isDocument = select.value === 'document';
+    const typeId = select.value;
+    const isDocument = typeId === 'document';
+    const isMcq = typeId === 'multiple-choice';
     card.querySelector('.question-doc-config').classList.toggle('d-none', !isDocument);
+    card.querySelector('.question-mcq-config').classList.toggle('d-none', !isMcq);
     if (isDocument) {
         // The apphost links need the origin; the picker needs options —
         // populate right away when the apps list is already loaded,
@@ -217,6 +238,75 @@ function onQuestionTypeChange(select) {
                 if (status) status.textContent = error.message;
             });
     }
+    if (isMcq && card.querySelector('.mcq-options').children.length === 0) {
+        // Campus requires >= 2 options; seed two empty rows so the
+        // shape of the editor teaches the minimum.
+        addMcqOptionRow(card);
+        addMcqOptionRow(card);
+    }
+}
+
+// --- multiple-choice authoring (#68) -----------------------------------------
+// Each option mints a stable id ONCE, at row creation; campus validates a
+// response's choice against the question's current option ids, so re-id-ing
+// on later edits would orphan submitted answers. Text edits are free.
+
+function mintOptionId() {
+    const uuid = (crypto.randomUUID
+        ? crypto.randomUUID()
+        : Math.random().toString(36).slice(2) + Date.now().toString(36));
+    const id = 'o' + uuid.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 15);
+    return id.slice(0, 64);
+}
+
+function addMcqOptionRow(card, option) {
+    const list = card.querySelector('.mcq-options');
+    const id = (option && option.id) || mintOptionId();
+    const row = document.createElement('div');
+    row.className = 'mcq-option-row input-group input-group-sm mb-1';
+    row.dataset.optionId = id;
+    row.innerHTML = `
+        <span class="input-group-text text-muted" title="Stable option id
+            (survives edits and reordering)">${escapeAttr(id)}</span>
+        <input type="text" class="form-control mcq-option-text" maxlength="256"
+               placeholder="Option text…" value="${escapeAttr((option && option.text) || '')}">
+        <button type="button" class="btn btn-outline-danger"
+                onclick="removeMcqOptionRow(this)" title="Remove option"
+                aria-label="Remove this option">×</button>
+    `;
+    list.appendChild(row);
+    return row;
+}
+
+// Attribute-safe escaping for the generated row markup (the builder's
+// other values ride in .value assignments; these ride in the HTML).
+function escapeAttr(text) {
+    return String(text)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function removeMcqOptionRow(button) {
+    button.closest('.mcq-option-row').remove();
+}
+
+function mcqOptionsFromCard(card) {
+    return [...card.querySelectorAll('.mcq-option-row')].map(row => ({
+        id: row.dataset.optionId,
+        text: row.querySelector('.mcq-option-text').value.trim(),
+    })).filter(o => o.text);
+}
+
+function setMcqOptions(card, options, randomize) {
+    const list = card.querySelector('.mcq-options');
+    list.innerHTML = '';
+    (options && options.length ? options : []).forEach(o => addMcqOptionRow(card, o));
+    if (list.children.length === 0) {
+        addMcqOptionRow(card);
+        addMcqOptionRow(card);
+    }
+    const randomizeInput = card.querySelector('.mcq-randomize');
+    randomizeInput.checked = Boolean(randomize);
 }
 
 // Apphost convenience links (Upload App / My Apps) point at the embed
@@ -334,7 +424,9 @@ function addTopLevelQuestion() {
 function demoteCardContent(card, subquestions, level) {
     const questionText = card.querySelector('.question-text').value;
     const typeId = card.querySelector('.question-type').value;
-    if (!questionText.trim() && typeId !== 'document') return;
+    const hasMcq = typeId === 'multiple-choice'
+        && card.querySelectorAll('.mcq-option-row').length > 0;
+    if (!questionText.trim() && typeId !== 'document' && !hasMcq) return;
 
     const demotedTree = document.createElement('div');
     demotedTree.className = 'question-tree';
@@ -354,6 +446,12 @@ function demoteCardContent(card, subquestions, level) {
         slugSelect.dataset.appSlug = slug;
         updateDocStatus(slugSelect);
     }
+    if (typeId === 'multiple-choice') {
+        // The option rows ARE the content — their stable ids move with
+        // them, so mid-authoring options keep their identity (#68).
+        const parentRandomize = card.querySelector('.mcq-randomize').checked;
+        setMcqOptions(demotedCard, mcqOptionsFromCard(card), parentRandomize);
+    }
 
     card.querySelector('.question-text').value = '';
     card.querySelector('.question-type').value = 'free-response';
@@ -371,11 +469,14 @@ function demoteCardContent(card, subquestions, level) {
 }
 
 // Same content bar demoteCardContent uses for moving leaf fields down:
-// question text or an embedded document app is worth preserving.
+// question text, an embedded document app, or MCQ options (with their
+// stable ids) are worth preserving.
 function cardHasLeafContent(card) {
     const text = card.querySelector('.question-text').value.trim();
     const typeId = card.querySelector('.question-type').value;
-    return !!(text || typeId === 'document');
+    const hasMcq = typeId === 'multiple-choice'
+        && card.querySelectorAll('.mcq-option-row').length > 0;
+    return !!(text || typeId === 'document' || hasMcq);
 }
 
 // Merge a subpart's content back into its parent — the reverse of
@@ -405,6 +506,12 @@ function mergeCardContent(subCard, parentCard) {
         parentSelect.value = slug;
         parentSelect.dataset.appSlug = slug;
         updateDocStatus(parentSelect);
+    }
+    if (typeId === 'multiple-choice') {
+        // Stable option ids ride along — the merged parent keeps the
+        // subpart's options and their identity (#68).
+        setMcqOptions(parentCard, mcqOptionsFromCard(subCard),
+                      subCard.querySelector('.mcq-randomize').checked);
     }
 }
 
@@ -531,6 +638,13 @@ function populateBuilderFromFlat(flatQuestions) {
             // Once the options exist, show what's embedded in the status.
             loadAppsAndTrack().then(() => updateDocStatus(appSelect))
                 .catch(() => {});
+        }
+        if (typeId === 'multiple-choice') {
+            // Rebuild the rows from stored options — the stored ids land
+            // back in dataset.optionId, so they stay stable across edit
+            // sessions (#68; re-id-ing would orphan submitted answers).
+            setMcqOptions(card, (q.data && q.data.options) || [],
+                          q.data && q.data.randomize);
         }
 
         stack.push({ depth, card });
@@ -670,7 +784,9 @@ function collectQuestions(container) {
             && subquestions.querySelectorAll(':scope > .question-tree').length > 0);
 
         // Group nodes carry only the passage; the answerable question+
-        // type pairs live in their subparts.
+        // type pairs live in their subparts. short-answer carries its
+        // type with no data (campus defaults apply); MCQ carries its
+        // options with their stable ids + the shuffle hint (#68).
         const question = {
             id: badge.textContent,
             prompt: prompt,
@@ -679,6 +795,14 @@ function collectQuestions(container) {
         if (!isGroup && typeId === 'document') {
             question.type = typeId;
             question.data = { slug: card.querySelector('.question-doc-app').value };
+        } else if (!isGroup && typeId === 'multiple-choice') {
+            question.type = typeId;
+            question.data = {
+                options: mcqOptionsFromCard(card),
+                randomize: card.querySelector('.mcq-randomize').checked,
+            };
+        } else if (!isGroup && typeId === 'short-answer') {
+            question.type = typeId;
         }
 
         // Collect subquestions
@@ -746,6 +870,27 @@ function collectValidatedQuestions() {
     if (badDoc) {
         alert(`Question ${badDoc.id}: no app embedded — click `
               + 'Embed Existing App or Upload App on the question.');
+        return null;
+    }
+
+    // MCQ authoring mirrors campus's server-side checks (#68): >= 2
+    // options, no duplicate texts (the cross-check rejects them), and
+    // no option whose text was left empty.
+    const badMcq = questions.find(q => q.type === 'multiple-choice'
+        && (!q.data.options.length
+            || q.data.options.length < 2
+            || q.data.options.some(o => !o.text)));
+    if (badMcq) {
+        alert(`Question ${badMcq.id}: a multiple-choice question needs `
+              + 'at least 2 options, each with text.');
+        return null;
+    }
+    const dupMcq = questions.find(q => q.type === 'multiple-choice'
+        && new Set(q.data.options.map(o => o.text.toLowerCase())).size
+            !== q.data.options.length);
+    if (dupMcq) {
+        alert(`Question ${dupMcq.id}: multiple-choice options must be `
+              + 'distinct — two options share the same text.');
         return null;
     }
 

@@ -85,3 +85,5 @@ jobs:
       # file itself on the #184 envelope PR (#186 tracks the CI gap).
       - name: Submissions feedback gate (reviewer-authored only, #63 #186)
         run: poetry run python scripts/verify_issue_63.py
+      - name: Typed questions round-trip (#68)
+        run: poetry run python scripts/verify_issue_68.py
