@@ -262,6 +262,18 @@ check("… carrying the namespace once",
       client.get("/unknown-junk", headers={"Host": "origin.example"}
                  ).headers["Location"], f"{GATEWAY}/apps/unknown-junk")
 
+# Gateway-era doubled links (/apps/apps/*, minted before the #207
+# migration) keep working: the alias strips one /apps per hop and the
+# hop carries SCRIPT_NAME, so it stays inside the gateway namespace.
+r = via_gateway(client, "/apps/apps/add", "/apps", host="gateway.example")
+check("flag on: gateway-era doubled links strip one /apps per hop",
+      (r.status_code, location(r)), (302, "/apps/add"))
+r = via_gateway(client, "/apps/add", "/apps", host="gateway.example")
+check("… and the stripped hop lands on the canonical rule",
+      r.status_code, 302)
+check("… at sign-in with the namespaced next=",
+      location(r), "/apps/login?next=/apps/add")
+
 # --- result -----------------------------------------------------------------
 
 failed = [name for name, ok in checks if not ok]
